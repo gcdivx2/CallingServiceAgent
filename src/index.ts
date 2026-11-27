@@ -1,4 +1,4 @@
-import express, { type Request } from 'express';
+import express from 'express';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import { randomUUID } from 'node:crypto';
 import { config } from './config.js';
@@ -33,8 +33,8 @@ server.on('upgrade', (request, socket, head) => {
 wss.on('connection', (twilioSocket: WebSocket) => {
   let callSid = '';
   let streamSid = '';
-  let from = '';
-  let to = '';
+  const from = '';
+  const to = '';
   const buffer = new TranscriptBuffer();
   const dg = createDeepgram(config.deepgramApiKey);
 
@@ -89,7 +89,8 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       streamSid = message.streamSid ?? '';
       callSid = message.start?.callSid ?? message.start?.customParameters?.callSid ?? '';
     } else if (message.event === 'media' && message.media?.payload) {
-      dg.send(Buffer.from(message.media.payload, 'base64'));
+      const audio = Buffer.from(message.media.payload, 'base64');
+      dg.send(audio.buffer.slice(audio.byteOffset, audio.byteOffset + audio.byteLength) as ArrayBuffer);
     } else if (message.event === 'stop') {
       dg.finish();
     }
