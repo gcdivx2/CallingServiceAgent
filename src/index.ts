@@ -11,10 +11,11 @@ import { createDatabasePool } from './services/database.js';
 import {
   upsertCapturedCall,
   insertCapturedTurn,
-  insertCapturedExtraction,
+  insertCallDecision,
   completeCapturedCall
 } from './services/conversation-capture.js';
 import type { VoiceEvent } from './types/events.js';
+import { ConversationStateManager, type ConversationFacts } from './services/conversation-state-machine.js';
 
 const app = express();
 const database = createDatabasePool(config.databaseUrl);
@@ -61,6 +62,7 @@ wss.on('connection', (twilioSocket: WebSocket) => {
   const to = '';
   const buffer = new TranscriptBuffer();
   const dg = createDeepgram(config.deepgramApiKey);
+  const conversationStateManager = database ? new ConversationStateManager(database) : undefined;
 
   dg.on('open', () => console.log('Deepgram connection open'));
   dg.on('Results', async (message: unknown) => {
@@ -85,18 +87,48 @@ wss.on('connection', (twilioSocket: WebSocket) => {
         }
 
         const extraction = await extract(finalText);
+
         if (database && callSid) {
-          await insertCapturedExtraction(database, {
+          await insertCallDecision(database, {
             callSid,
-            eventId: randomUUID(),
-            transcript: finalText,
-            payload: extraction.payload,
+            turnSequence,
+            intent: extraction.payload.intent,
+            urgency: extraction.payload.urgency,
+            nextQuestion: extraction.payload.nextQuestion,
+            extractedFacts: extraction.payload.extractedFacts as unknown as Record<string, unknown>,
+            missingFields: extraction.payload.missingFields,
+            suggestedAction: extraction.payload.suggestedAction,
+            requiresHuman: extraction.payload.requiresHuman,
+            confidence: extraction.payload.confidence,
+            payload: extraction.payload as unknown as Record<string, unknown>,
             model: extraction.model,
             promptVersion: extraction.promptVersion,
             latencyMs: extraction.latencyMs,
             inputTokens: extraction.inputTokens,
             outputTokens: extraction.outputTokens
           });
+        }
+
+        if (conversationStateManager && callSid) {
+          const extractedFacts: ConversationFacts = {};
+          const facts = extraction.payload.extractedFacts;
+          if (facts.callerName !== null) extractedFacts.callerName = facts.callerName;
+          if (facts.callerPhone !== null) extractedFacts.callerPhone = facts.callerPhone;
+          if (facts.address !== null) extractedFacts.address = facts.address;
+          if (facts.accessNotes !== null) extractedFacts.accessNotes = facts.accessNotes;
+          if (facts.serviceCategory !== null) extractedFacts.serviceCategory = facts.serviceCategory;
+          if (facts.problemDescription !== null) extractedFacts.problemDescription = facts.problemDescription;
+          if (facts.callbackPreference !== null) extractedFacts.callbackPreference = facts.callbackPreference;
+          if (facts.appointmentPreference !== null) extractedFacts.appointmentPreference = facts.appointmentPreference;
+          if (facts.humanAssistanceRequested) extractedFacts.humanAssistanceRequested = true;
+          extractedFacts.urgency = extraction.payload.urgency;
+
+          await conversationStateManager.processTurn(callSid, {
+            suggestedState: extraction.payload.suggestedState,
+            extractedFacts,
+            nextQuestion: extraction.payload.nextQuestion,
+            awaitingField: extraction.payload.missingFields[0]
+          }, extraction.promptVersion, extraction.model, turnSequence);
         }
 
         const event: VoiceEvent = {
@@ -138,7 +170,9 @@ wss.on('connection', (twilioSocket: WebSocket) => {
           callSid,
           streamSid,
           status: 'in_progress'
-        }).catch(error => console.error('Failed to update captured call', error));
+        }).then(async () => {
+          await conversationStateManager?.initialize(callSid, 'voice-agent-v1', config.openaiModel);
+        }).catch(error => console.error('Failed to initialize captured call state', error));
       }
     } else if (message.event === 'media' && message.media?.payload) {
       const audio = Buffer.from(message.media.payload, 'base64');

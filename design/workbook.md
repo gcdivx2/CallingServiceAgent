@@ -6,7 +6,7 @@ This document tracks implementation progress for the Twilio → Deepgram → Ope
 
 - **Updated:** 2026-11-27
 - **Current phase:** Foundation and repository setup
-- **Active implementation branch:** `feature/voice-crm-pipeline`
+- **Active implementation branch:** `feature/conversation-state-machine`
 - **Primary target branch:** `main`
 
 ## Completed
@@ -32,6 +32,8 @@ This document tracks implementation progress for the Twilio → Deepgram → Ope
 - [x] Captured the selected voice-agent architecture and provider responsibilities.
 - [x] Added MVP voice-agent functional, safety, privacy, reliability, and acceptance requirements.
 - [x] Added conversation state and AI decision schema foundations.
+- [x] Implemented the deterministic conversation state machine.
+- [x] Implemented structured AI turn decisions with conservative fallback.
 
 ## In Progress
 
@@ -126,9 +128,9 @@ PORT=3000
 
 ## Voice Agent Next Implementation
 
-- [ ] Implement inbound phone-number company routing and Twilio signature validation.
-- [ ] Implement the deterministic conversation state machine.
-- [ ] Replace chunk extraction with one JSON decision per final caller turn.
+- [x] Implement inbound phone-number company routing and Twilio signature validation.
+- [x] Implement the deterministic conversation state machine.
+- [x] Replace chunk extraction with one JSON decision per final caller turn.
 - [ ] Add allowlisted service, customer, property, callback, and escalation tools.
 - [ ] Add Deepgram Aura TTS and short spoken response playback.
 - [ ] Add provider fallback and human escalation behavior.
