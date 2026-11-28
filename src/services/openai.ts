@@ -1,23 +1,39 @@
 import OpenAI from 'openai';
 
-const schema = {
-  type: 'object',
-  additionalProperties: false,
-  properties: {
-    intent: { type: 'string' },
-    customerName: { type: ['string', 'null'] },
-    customerEmail: { type: ['string', 'null'] },
-    customerPhone: { type: ['string', 'null'] },
-    summary: { type: 'string' },
-    requestedAction: { type: 'string' },
-    urgency: { type: 'string', enum: ['low', 'normal', 'high', 'critical'] },
-    requiresHuman: { type: 'boolean' }
-  },
-  required: ['intent', 'customerName', 'customerEmail', 'customerPhone', 'summary', 'requestedAction', 'urgency', 'requiresHuman']
-} as const;
+export const TURN_INTENTS = ['service_request', 'information', 'callback', 'appointment', 'human_assistance', 'unknown'] as const;
+export const TURN_URGENCIES = ['low', 'normal', 'high', 'critical'] as const;
+export const SUGGESTED_ACTIONS = ['continue_collection', 'offer_callback', 'offer_appointment', 'escalate_human', 'complete', 'none'] as const;
+export const SUGGESTED_STATES = ['greeted', 'identify_service', 'identify_location', 'collect_caller_details', 'assess_urgency', 'offer_next_step', 'confirm_action', 'completed', 'escalated'] as const;
 
-export type ExtractionResult = {
-  payload: Record<string, unknown>;
+export type TurnIntent = (typeof TURN_INTENTS)[number];
+export type TurnUrgency = (typeof TURN_URGENCIES)[number];
+export type SuggestedAction = (typeof SUGGESTED_ACTIONS)[number];
+export type SuggestedState = (typeof SUGGESTED_STATES)[number];
+
+export type TurnDecision = {
+  intent: TurnIntent;
+  urgency: TurnUrgency;
+  nextQuestion: string;
+  extractedFacts: {
+    callerName: string | null;
+    callerPhone: string | null;
+    address: string | null;
+    accessNotes: string | null;
+    serviceCategory: string | null;
+    problemDescription: string | null;
+    callbackPreference: string | null;
+    appointmentPreference: string | null;
+    humanAssistanceRequested: boolean;
+  };
+  missingFields: string[];
+  suggestedAction: SuggestedAction;
+  suggestedState: SuggestedState;
+  requiresHuman: boolean;
+  confidence: number;
+};
+
+export type TurnDecisionResult = {
+  payload: TurnDecision;
   model: string;
   promptVersion: string;
   latencyMs: number;
@@ -25,33 +41,179 @@ export type ExtractionResult = {
   outputTokens?: number;
 };
 
+export class MalformedTurnDecisionError extends Error {
+  constructor(reason: string) {
+    super(`Malformed turn decision: ${reason}`);
+    this.name = 'MalformedTurnDecisionError';
+  }
+}
+
+const schema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    intent: { type: 'string', enum: [...TURN_INTENTS] },
+    urgency: { type: 'string', enum: [...TURN_URGENCIES] },
+    nextQuestion: { type: 'string' },
+    extractedFacts: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        callerName: { type: ['string', 'null'] },
+        callerPhone: { type: ['string', 'null'] },
+        address: { type: ['string', 'null'] },
+        accessNotes: { type: ['string', 'null'] },
+        serviceCategory: { type: ['string', 'null'] },
+        problemDescription: { type: ['string', 'null'] },
+        callbackPreference: { type: ['string', 'null'] },
+        appointmentPreference: { type: ['string', 'null'] },
+        humanAssistanceRequested: { type: 'boolean' }
+      },
+      required: ['callerName', 'callerPhone', 'address', 'accessNotes', 'serviceCategory', 'problemDescription', 'callbackPreference', 'appointmentPreference', 'humanAssistanceRequested']
+    },
+    missingFields: { type: 'array', items: { type: 'string' } },
+    suggestedAction: { type: 'string', enum: [...SUGGESTED_ACTIONS] },
+    suggestedState: { type: 'string', enum: [...SUGGESTED_STATES] },
+    requiresHuman: { type: 'boolean' },
+    confidence: { type: 'number', minimum: 0, maximum: 1 }
+  },
+  required: ['intent', 'urgency', 'nextQuestion', 'extractedFacts', 'missingFields', 'suggestedAction', 'suggestedState', 'requiresHuman', 'confidence']
+} as const;
+
+export function validateTurnDecision(value: unknown): TurnDecision {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new MalformedTurnDecisionError('decision must be an object');
+  }
+  const decision = value as Record<string, unknown>;
+  const stringEnum = (field: string, allowed: readonly string[]) => {
+    if (typeof decision[field] !== 'string' || !allowed.includes(decision[field] as string)) {
+      throw new MalformedTurnDecisionError(`invalid ${field}`);
+    }
+  };
+
+  stringEnum('intent', TURN_INTENTS);
+  stringEnum('urgency', TURN_URGENCIES);
+  stringEnum('suggestedAction', SUGGESTED_ACTIONS);
+  stringEnum('suggestedState', SUGGESTED_STATES);
+
+  if (typeof decision.nextQuestion !== 'string') throw new MalformedTurnDecisionError('invalid nextQuestion');
+  if (typeof decision.requiresHuman !== 'boolean') throw new MalformedTurnDecisionError('invalid requiresHuman');
+  if (typeof decision.confidence !== 'number' || !Number.isFinite(decision.confidence) || decision.confidence < 0 || decision.confidence > 1) {
+    throw new MalformedTurnDecisionError('invalid confidence');
+  }
+  if (!Array.isArray(decision.missingFields) || !decision.missingFields.every(field => typeof field === 'string')) {
+    throw new MalformedTurnDecisionError('invalid missingFields');
+  }
+
+  if (!decision.extractedFacts || typeof decision.extractedFacts !== 'object' || Array.isArray(decision.extractedFacts)) {
+    throw new MalformedTurnDecisionError('invalid extractedFacts');
+  }
+  const facts = decision.extractedFacts as Record<string, unknown>;
+  const nullableStrings = ['callerName', 'callerPhone', 'address', 'accessNotes', 'serviceCategory', 'problemDescription', 'callbackPreference', 'appointmentPreference'];
+  for (const field of nullableStrings) {
+    if (facts[field] !== null && typeof facts[field] !== 'string') {
+      throw new MalformedTurnDecisionError(`invalid extractedFacts.${field}`);
+    }
+  }
+  if (typeof facts.humanAssistanceRequested !== 'boolean') {
+    throw new MalformedTurnDecisionError('invalid extractedFacts.humanAssistanceRequested');
+  }
+
+  return {
+    intent: decision.intent as TurnIntent,
+    urgency: decision.urgency as TurnUrgency,
+    nextQuestion: decision.nextQuestion,
+    extractedFacts: {
+      callerName: facts.callerName as string | null,
+      callerPhone: facts.callerPhone as string | null,
+      address: facts.address as string | null,
+      accessNotes: facts.accessNotes as string | null,
+      serviceCategory: facts.serviceCategory as string | null,
+      problemDescription: facts.problemDescription as string | null,
+      callbackPreference: facts.callbackPreference as string | null,
+      appointmentPreference: facts.appointmentPreference as string | null,
+      humanAssistanceRequested: facts.humanAssistanceRequested
+    },
+    missingFields: [...decision.missingFields] as string[],
+    suggestedAction: decision.suggestedAction as SuggestedAction,
+    suggestedState: decision.suggestedState as SuggestedState,
+    requiresHuman: decision.requiresHuman,
+    confidence: decision.confidence
+  };
+}
+
+export function conservativeTurnFallback(): TurnDecision {
+  return {
+    intent: 'unknown',
+    urgency: 'normal',
+    nextQuestion: 'Could you repeat that more slowly so I can make sure I understand?',
+    extractedFacts: {
+      callerName: null,
+      callerPhone: null,
+      address: null,
+      accessNotes: null,
+      serviceCategory: null,
+      problemDescription: null,
+      callbackPreference: null,
+      appointmentPreference: null,
+      humanAssistanceRequested: false
+    },
+    missingFields: ['callerIntent'],
+    suggestedAction: 'continue_collection',
+    suggestedState: 'greeted',
+    requiresHuman: false,
+    confidence: 0
+  };
+}
+
 export function createOpenAI(apiKey: string, model: string) {
   const client = new OpenAI({ apiKey });
 
-  return async (transcript: string): Promise<ExtractionResult> => {
+  return async (transcript: string): Promise<TurnDecisionResult> => {
     const startedAt = Date.now();
-    const completion = await client.chat.completions.create({
-      model,
-      temperature: 0,
-      response_format: {
-        type: 'json_schema',
-        json_schema: { name: 'crm_intent', strict: true, schema }
-      },
-      messages: [
-        { role: 'system', content: 'Extract a structured CRM update from the call transcript. Never invent missing values.' },
-        { role: 'user', content: transcript }
-      ]
-    });
+    try {
+      const completion = await client.chat.completions.create({
+        model,
+        temperature: 0,
+        response_format: {
+          type: 'json_schema',
+          json_schema: { name: 'voice_turn_decision', strict: true, schema }
+        },
+        messages: [
+          { role: 'system', content: 'Make one conservative structured turn decision from the caller transcript. Never invent facts. Ask only a bounded next question.' },
+          { role: 'user', content: transcript }
+        ]
+      });
 
-    const content = completion.choices[0]?.message?.content;
-    if (!content) throw new Error('OpenAI returned no structured extraction');
-    return {
-      payload: JSON.parse(content) as Record<string, unknown>,
-      model: completion.model,
-      promptVersion: 'crm-intent-v1',
-      latencyMs: Date.now() - startedAt,
-      inputTokens: completion.usage?.prompt_tokens,
-      outputTokens: completion.usage?.completion_tokens
-    };
+      const content = completion.choices[0]?.message?.content;
+      if (!content) throw new MalformedTurnDecisionError('OpenAI returned no structured decision');
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(content);
+      } catch {
+        throw new MalformedTurnDecisionError('response is not valid JSON');
+      }
+
+      const payload = validateTurnDecision(parsed);
+      return {
+        payload,
+        model: completion.model,
+        promptVersion: 'voice-turn-v1',
+        latencyMs: Date.now() - startedAt,
+        inputTokens: completion.usage?.prompt_tokens,
+        outputTokens: completion.usage?.completion_tokens
+      };
+    } catch (error) {
+      if (error instanceof MalformedTurnDecisionError) {
+        return {
+          payload: conservativeTurnFallback(),
+          model,
+          promptVersion: 'voice-turn-v1-fallback',
+          latencyMs: Date.now() - startedAt
+        };
+      }
+      throw error;
+    }
   };
 }

@@ -21,6 +21,26 @@ export type ExtractionCapture = {
   outputTokens?: number;
 };
 
+export type TurnDecisionCapture = {
+  callSid: string;
+  turnSequence: number;
+  intent: string;
+  urgency: string;
+  nextQuestion: string;
+  extractedFacts: Record<string, unknown>;
+  missingFields: string[];
+  suggestedAction: string;
+  requiresHuman: boolean;
+  confidence: number;
+  payload: Record<string, unknown>;
+  model: string;
+  promptVersion: string;
+  latencyMs: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  costEstimate?: number;
+};
+
 export async function upsertCapturedCall(database: Pool, capture: CallCapture) {
   const result = await database.query<{ id: string }>(`
     INSERT INTO calls (
@@ -109,4 +129,38 @@ export async function completeCapturedCall(
         updated_at = now()
     WHERE twilio_call_sid = $1
   `, [callSid, summary ?? null]);
+}
+
+export async function insertCallDecision(database: Pool, capture: TurnDecisionCapture) {
+  await database.query(`
+    INSERT INTO call_decisions (
+      call_id, turn_sequence, intent, urgency, next_question,
+      extracted_facts, missing_fields, suggested_action, requires_human,
+      confidence, payload, model, prompt_version, latency_ms,
+      input_tokens, output_tokens, cost_estimate
+    )
+    SELECT id, $2, $3, $4, $5, $6::jsonb, $7, $8, $9,
+           $10, $11::jsonb, $12, $13, $14, $15, $16, $17
+    FROM calls
+    WHERE twilio_call_sid = $1
+    ON CONFLICT (call_id, turn_sequence) DO NOTHING
+  `, [
+    capture.callSid,
+    capture.turnSequence,
+    capture.intent,
+    capture.urgency,
+    capture.nextQuestion,
+    JSON.stringify(capture.extractedFacts),
+    capture.missingFields,
+    capture.suggestedAction,
+    capture.requiresHuman,
+    capture.confidence,
+    JSON.stringify(capture.payload),
+    capture.model,
+    capture.promptVersion,
+    capture.latencyMs,
+    capture.inputTokens ?? null,
+    capture.outputTokens ?? null,
+    capture.costEstimate ?? null
+  ]);
 }
