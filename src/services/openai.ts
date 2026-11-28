@@ -16,10 +16,20 @@ const schema = {
   required: ['intent', 'customerName', 'customerEmail', 'customerPhone', 'summary', 'requestedAction', 'urgency', 'requiresHuman']
 } as const;
 
+export type ExtractionResult = {
+  payload: Record<string, unknown>;
+  model: string;
+  promptVersion: string;
+  latencyMs: number;
+  inputTokens?: number;
+  outputTokens?: number;
+};
+
 export function createOpenAI(apiKey: string, model: string) {
   const client = new OpenAI({ apiKey });
 
-  return async (transcript: string): Promise<Record<string, unknown>> => {
+  return async (transcript: string): Promise<ExtractionResult> => {
+    const startedAt = Date.now();
     const completion = await client.chat.completions.create({
       model,
       temperature: 0,
@@ -35,6 +45,13 @@ export function createOpenAI(apiKey: string, model: string) {
 
     const content = completion.choices[0]?.message?.content;
     if (!content) throw new Error('OpenAI returned no structured extraction');
-    return JSON.parse(content) as Record<string, unknown>;
+    return {
+      payload: JSON.parse(content) as Record<string, unknown>,
+      model: completion.model,
+      promptVersion: 'crm-intent-v1',
+      latencyMs: Date.now() - startedAt,
+      inputTokens: completion.usage?.prompt_tokens,
+      outputTokens: completion.usage?.completion_tokens
+    };
   };
 }
