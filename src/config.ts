@@ -14,5 +14,7 @@ export const config = {
   openaiModel: process.env.OPENAI_MODEL ?? 'gpt-4o-mini',
   makeWebhookUrl: required('MAKE_WEBHOOK_URL'),
   makeWebhookSecret: required('MAKE_WEBHOOK_SECRET'),
-  twilioAuthToken: process.env.TWILIO_AUTH_TOKEN
+  twilioAuthToken: process.env.TWILIO_AUTH_TOKEN,
+  databaseUrl: process.env.DATABASE_URL,
+  pgSslMode: process.env.PGSSLMODE
 };
