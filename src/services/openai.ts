@@ -173,10 +173,30 @@ export function conservativeTurnFallback(): TurnDecision {
   };
 }
 
+export type TurnContext = {
+  state: string;
+  knownFacts: Record<string, unknown>;
+  stillNeeded: string[];
+};
+
+const SYSTEM_PROMPT = 'Make one conservative structured turn decision from the caller transcript. Never invent facts. '
+  + 'Extract facts from this transcript only. Classify serviceCategory yourself (for example plumbing, HVAC, electrical, roofing) from the problem the caller describes. '
+  + 'When call context is given, nextQuestion must ask for the first item in stillNeeded that this transcript does not answer, '
+  + 'and must never ask again for anything in knownFacts. Ask one short, friendly question in plain words, never using field names. '
+  + 'Set confirmed to true only if the caller explicitly agrees to the proposed next step, false if they decline it, otherwise null.';
+
+export function buildTurnMessages(transcript: string, context?: TurnContext) {
+  return [
+    { role: 'system' as const, content: SYSTEM_PROMPT },
+    ...(context ? [{ role: 'system' as const, content: `Call context: ${JSON.stringify(context)}` }] : []),
+    { role: 'user' as const, content: transcript }
+  ];
+}
+
 export function createOpenAI(apiKey: string, model: string) {
   const client = new OpenAI({ apiKey });
 
-  return async (transcript: string): Promise<TurnDecisionResult> => {
+  return async (transcript: string, context?: TurnContext): Promise<TurnDecisionResult> => {
     const startedAt = Date.now();
     try {
       const completion = await client.chat.completions.create({
@@ -186,10 +206,7 @@ export function createOpenAI(apiKey: string, model: string) {
           type: 'json_schema',
           json_schema: { name: 'voice_turn_decision', strict: true, schema }
         },
-        messages: [
-          { role: 'system', content: 'Make one conservative structured turn decision from the caller transcript. Never invent facts. Ask only a bounded next question. Set confirmed to true only if the caller explicitly agrees to the proposed next step, false if they decline it, otherwise null.' },
-          { role: 'user', content: transcript }
-        ]
+        messages: buildTurnMessages(transcript, context)
       });
 
       const content = completion.choices[0]?.message?.content;
@@ -206,7 +223,7 @@ export function createOpenAI(apiKey: string, model: string) {
       return {
         payload,
         model: completion.model,
-        promptVersion: 'voice-turn-v2',
+        promptVersion: 'voice-turn-v3',
         latencyMs: Date.now() - startedAt,
         inputTokens: completion.usage?.prompt_tokens,
         outputTokens: completion.usage?.completion_tokens
@@ -217,7 +234,7 @@ export function createOpenAI(apiKey: string, model: string) {
       return {
         payload: conservativeTurnFallback(),
         model,
-        promptVersion: error instanceof MalformedTurnDecisionError ? 'voice-turn-v2-fallback' : 'voice-turn-v2-error',
+        promptVersion: error instanceof MalformedTurnDecisionError ? 'voice-turn-v3-fallback' : 'voice-turn-v3-error',
         latencyMs: Date.now() - startedAt
       };
     }

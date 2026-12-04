@@ -23,10 +23,11 @@ Tracks progress against the slice plan in `design/project-design.md` section 8.
 ## Known issues to fix before test calls
 
 1. The Make event (now optional) sends empty `from` and `to` (the database row does have them from the inbound webhook).
-2. The AI's next question ignores where the call is: it only sees the latest sentence, so it re-asks for the service after the address is given (seen in fake calls). Send the current state and missing fields with each turn (step 5).
-3. The first word of a call is dropped ("Hi," / "Hello,") in fake calls, likely audio sent before the Deepgram connection is ready.
-4. OpenAI decisions take about 2-2.4 s per turn in fake calls, close to the whole 2.5 s first-response budget before STT and TTS.
-5. The `assess_urgency` step never asks anything: OpenAI must return an urgency every turn (default `normal`), so urgency is always filled from the first turn.
+2. The AI picks its own next question from the context it is given, so it can still skip ahead (on turn 1 of a fake call it asked for the name before the address). If this persists, have the state machine choose the next field and let the model only phrase it.
+3. OpenAI decisions take about 1.5-2.9 s per turn in fake calls, close to the whole 2.5 s first-response budget before STT and TTS.
+4. The `assess_urgency` step never asks anything: OpenAI must return an urgency every turn (default `normal`), so urgency is always filled from the first turn.
+
+Also fixed 2026-12-04: the caller's first words were dropped (the Deepgram SDK never sends audio queued before its socket opens, so the server now holds it), and the AI now gets the call step, known facts and remaining questions each turn (prompt voice-turn-v3), so it stops re-asking.
 
 Fixed 2026-12-04 (from the review of ai-playground PR #4): model state suggestions no longer throw or drop the Make post (only escalation is honored; steps advance deterministically, several per turn if already answered); `confirmed` added so calls can complete; urgency never goes down; turns run in order per call.
 

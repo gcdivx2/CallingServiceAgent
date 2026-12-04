@@ -3,6 +3,7 @@ import {
   applyConversationTurn,
   ConversationStateManager,
   getMissingConversationFields,
+  getRemainingFields,
   InvalidConversationTransitionError,
   mergeConversationFacts,
   validateConversationTransition
@@ -83,6 +84,13 @@ describe('ConversationStateMachine', () => {
       }
     });
     expect(result.state).toBe('offer_next_step');
+  });
+
+  it('lists everything still to collect, in asking order', () => {
+    expect(getRemainingFields('identify_location', {
+      serviceCategory: 'plumbing', problemDescription: 'Leak', address: '12 Oak St', urgency: 'normal'
+    })).toEqual(['callerName', 'callerPhone', 'callbackOrAppointmentPreference', 'confirmed']);
+    expect(getRemainingFields('escalated', {})).toEqual([]);
   });
 
   it('never downgrades urgency', () => {

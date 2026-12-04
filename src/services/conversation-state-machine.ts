@@ -157,6 +157,15 @@ export function applyConversationTurn(
   return { state, facts: mergedFacts, missingFields: getMissingConversationFields(state, mergedFacts) };
 }
 
+// Everything still to collect from this step to the end of the call, in the order the agent should ask.
+export function getRemainingFields(state: ConversationState, facts: ConversationFacts): string[] {
+  const remaining: string[] = [];
+  for (let step: ConversationState | undefined = state; step; step = NEXT_STATE[step]) {
+    remaining.push(...getMissingConversationFields(step, facts));
+  }
+  return remaining;
+}
+
 export class ConversationStateManager {
   private readonly locks = new Map<string, Promise<unknown>>();
 

@@ -16,7 +16,8 @@ import {
   completeCapturedCall
 } from './services/conversation-capture.js';
 import type { VoiceEvent } from './types/events.js';
-import { ConversationStateManager, type ConversationFacts } from './services/conversation-state-machine.js';
+import { ConversationStateManager, getRemainingFields, type ConversationFacts } from './services/conversation-state-machine.js';
+import type { TurnContext } from './services/openai.js';
 
 const app = express();
 const database = createDatabasePool(config.databaseUrl);
@@ -78,7 +79,20 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       const hazard = detectHazard(finalText);
       if (hazard) console.warn(`Hazard keyword (${hazard}) on call ${callSid}; escalating`);
 
-      const extraction = await extract(finalText);
+      // Tell the model where the call is, so its question follows the call instead of starting over.
+      let context: TurnContext | undefined;
+      if (conversationStateManager && callSid) {
+        try {
+          const current = await conversationStateManager.load(callSid);
+          if (current) {
+            context = { state: current.state, knownFacts: current.facts, stillNeeded: getRemainingFields(current.state, current.facts) };
+          }
+        } catch (error) {
+          console.error('Failed to load conversation state for the turn prompt', error);
+        }
+      }
+
+      const extraction = await extract(finalText, context);
 
       if (database && callSid) {
         await insertCallDecision(database, {
@@ -150,7 +164,16 @@ wss.on('connection', (twilioSocket: WebSocket) => {
     }
   }
 
-  dg.on('open', () => console.log('Deepgram connection open'));
+  // The Deepgram SDK queues audio sent before its socket opens but never sends that queue,
+  // which cut off the caller's first words. Hold early audio here and send it on open.
+  // Capped at 10 s (500 frames of 20 ms) in case Deepgram never connects.
+  let deepgramOpen = false;
+  const earlyAudio: ArrayBuffer[] = [];
+  dg.on('open', () => {
+    console.log('Deepgram connection open');
+    deepgramOpen = true;
+    for (const chunk of earlyAudio.splice(0)) dg.send(chunk);
+  });
   dg.on('Results', (message: unknown) => {
     const payload = message as {
       channel?: { alternatives?: Array<{ transcript?: string; confidence?: number }> };
@@ -198,7 +221,9 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       }
     } else if (message.event === 'media' && message.media?.payload) {
       const audio = Buffer.from(message.media.payload, 'base64');
-      dg.send(audio.buffer.slice(audio.byteOffset, audio.byteOffset + audio.byteLength) as ArrayBuffer);
+      const chunk = audio.buffer.slice(audio.byteOffset, audio.byteOffset + audio.byteLength) as ArrayBuffer;
+      if (deepgramOpen) dg.send(chunk);
+      else if (earlyAudio.length < 500) earlyAudio.push(chunk);
     } else if (message.event === 'stop') {
       dg.finish();
       if (database && callSid) {

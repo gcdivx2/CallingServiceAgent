@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildTurnMessages,
   conservativeTurnFallback,
   MalformedTurnDecisionError,
   validateTurnDecision
@@ -55,5 +56,20 @@ describe('OpenAI turn decision contract', () => {
     expect(fallback.intent).toBe('unknown');
     expect(fallback.requiresHuman).toBe(false);
     expect(fallback.confidence).toBe(0);
+  });
+
+  it('sends the call context between the instructions and the transcript', () => {
+    const messages = buildTurnMessages('I am at 12 Oak Street', {
+      state: 'identify_location',
+      knownFacts: { serviceCategory: 'plumbing' },
+      stillNeeded: ['address', 'callerName']
+    });
+    expect(messages.map(m => m.role)).toEqual(['system', 'system', 'user']);
+    expect(messages[1].content).toContain('"stillNeeded":["address","callerName"]');
+    expect(messages[2].content).toBe('I am at 12 Oak Street');
+  });
+
+  it('sends only the instructions and transcript without context', () => {
+    expect(buildTurnMessages('Hello').map(m => m.role)).toEqual(['system', 'user']);
   });
 });
