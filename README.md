@@ -42,4 +42,6 @@ npm run fake-call -- "My kitchen sink is leaking" "I'm at 12 Oak Street"
 
 It takes turns like a real caller (waits for the greeting and for each reply before the next sentence), prints each transcribed turn, the AI's decision and the final conversation state, and saves a recording of both sides to a WAV file you can play with `afplay`. `--file recording.wav` streams a recording instead. `--barge-in` makes the caller talk over each reply, to check that the agent stops. The Make webhook is optional; without it, turns are only stored in PostgreSQL.
 
+Set `TWILIO_AUTH_TOKEN` to verify that requests come from Twilio: the inbound webhook must carry a valid `X-Twilio-Signature` for `PUBLIC_BASE_URL` plus the path, and the media stream must return the per-call token the webhook issued. It is required when `NODE_ENV=production`. Without it the server logs a warning and accepts anything, which is only for local development. The fake caller signs its requests when the token is set.
+
 `npm test`, `npm run lint` and `npm run build` check the code. `GET /health` reports database connectivity when `DATABASE_URL` is set. On Render, set `PGSSLMODE=require` when the database requires TLS.

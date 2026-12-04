@@ -4,6 +4,11 @@ function required(name: string): string {
   return value;
 }
 
+// Without the auth token nothing proves a request came from Twilio, so production refuses to start.
+if (process.env.NODE_ENV === 'production' && !process.env.TWILIO_AUTH_TOKEN) {
+  throw new Error('TWILIO_AUTH_TOKEN is required in production to verify Twilio requests');
+}
+
 if (process.env.MAKE_WEBHOOK_URL && !process.env.MAKE_WEBHOOK_SECRET) {
   throw new Error('MAKE_WEBHOOK_SECRET is required when MAKE_WEBHOOK_URL is set');
 }

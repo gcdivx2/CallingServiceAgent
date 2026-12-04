@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
+import twilio from 'twilio';
 import WebSocket from 'ws';
 
 const SAMPLE_RATE = 8000;
@@ -61,11 +62,20 @@ const speechSeconds = segments.reduce((total, segment) => total + segment.length
 console.log(`Call ${callSid}: ${segments.length} segment(s), ${speechSeconds.toFixed(1)}s of caller speech`);
 
 // 1. The inbound webhook Twilio calls first.
-const inbound = await fetch(`${baseUrl}/voice/inbound`, {
-  method: 'POST',
-  body: new URLSearchParams({ CallSid: callSid, From: '+15555550100', To: '+15555550199' })
-});
-if (!inbound.ok) throw new Error(`/voice/inbound returned ${inbound.status}`);
+// Signed like Twilio when TWILIO_AUTH_TOKEN is set: over the public URL the server expects.
+const inboundParams = { CallSid: callSid, From: '+15555550100', To: '+15555550199' };
+const headers = {};
+if (process.env.TWILIO_AUTH_TOKEN) {
+  const signedUrl = `${process.env.PUBLIC_BASE_URL ?? baseUrl}/voice/inbound`;
+  headers['X-Twilio-Signature'] = twilio.getExpectedTwilioSignature(process.env.TWILIO_AUTH_TOKEN, signedUrl, inboundParams);
+}
+const inbound = await fetch(`${baseUrl}/voice/inbound`, { method: 'POST', headers, body: new URLSearchParams(inboundParams) });
+if (!inbound.ok) throw new Error(`/voice/inbound returned ${inbound.status}: ${await inbound.text()}`);
+// Pass back the stream parameters the server put in its TwiML, as Twilio does.
+const twiml = await inbound.text();
+const streamParameters = Object.fromEntries(
+  [...twiml.matchAll(/<Parameter name="([^"]+)" value="([^"]*)"\/>/g)].map(([, name, value]) => [name, value])
+);
 
 // 2. The Media Stream, paced in real time so Deepgram's turn detection behaves as on a call.
 const ws = new WebSocket(`${baseUrl.replace(/^http/, 'ws')}/media-stream`);
@@ -126,7 +136,7 @@ send({
     callSid,
     accountSid: 'ACfake',
     tracks: ['inbound'],
-    customParameters: { callSid },
+    customParameters: streamParameters,
     mediaFormat: { encoding: 'audio/x-mulaw', sampleRate: SAMPLE_RATE, channels: 1 }
   }
 });

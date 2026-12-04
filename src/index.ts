@@ -9,6 +9,7 @@ import { postToMake } from './services/make.js';
 import { TranscriptBuffer } from './services/transcript-buffer.js';
 import { detectHazard } from './services/hazard-check.js';
 import { createTts } from './services/tts.js';
+import { isValidStreamToken } from './services/twilio-auth.js';
 import { createDatabasePool } from './services/database.js';
 import {
   upsertCapturedCall,
@@ -19,6 +20,10 @@ import {
 import type { VoiceEvent } from './types/events.js';
 import { ConversationStateManager, getRemainingFields, nextQuestion, FIXED_QUESTIONS, type ConversationFacts, type PersistedConversationState } from './services/conversation-state-machine.js';
 import type { TurnContext } from './services/openai.js';
+
+if (!config.twilioAuthToken) {
+  console.warn('TWILIO_AUTH_TOKEN is not set: Twilio requests are NOT verified. Use this only for local development.');
+}
 
 const app = express();
 const database = createDatabasePool(config.databaseUrl);
@@ -78,6 +83,14 @@ wss.on('connection', (twilioSocket: WebSocket) => {
   const buffer = new TranscriptBuffer();
   const dg = createDeepgram(config.deepgramApiKey);
   const conversationStateManager = database ? new ConversationStateManager(database) : undefined;
+
+  // A real Twilio stream sends its start message right away; drop sockets that don't.
+  const startDeadline = setTimeout(() => {
+    if (callSid) return;
+    console.warn('Closed a media stream that sent no valid start message');
+    dg.finish();
+    twilioSocket.close(1008, 'No start message');
+  }, 5000);
 
   // Agent speech goes back to Twilio in order. Each utterance ends with a mark that Twilio
   // echoes back once the caller has heard it.
@@ -274,8 +287,18 @@ wss.on('connection', (twilioSocket: WebSocket) => {
     }
 
     if (message.event === 'start') {
+      const startCallSid = message.start?.callSid ?? message.start?.customParameters?.callSid ?? '';
+      if (config.twilioAuthToken && !isValidStreamToken(
+        config.twilioAuthToken, startCallSid, message.start?.customParameters?.token
+      )) {
+        console.warn('Rejected a media stream with a missing or invalid stream token');
+        dg.finish();
+        twilioSocket.close(1008, 'Unauthorized');
+        return;
+      }
+      clearTimeout(startDeadline);
       streamSid = message.streamSid ?? '';
-      callSid = message.start?.callSid ?? message.start?.customParameters?.callSid ?? '';
+      callSid = startCallSid;
       speak(GREETING);
       if (database && callSid) {
         void upsertCapturedCall(database, {
@@ -286,7 +309,7 @@ wss.on('connection', (twilioSocket: WebSocket) => {
           await conversationStateManager?.initialize(callSid, 'voice-agent-v1', config.openaiModel);
         }).catch(error => console.error('Failed to initialize captured call state', error));
       }
-    } else if (message.event === 'media' && message.media?.payload) {
+    } else if (message.event === 'media' && callSid && message.media?.payload) {
       const audio = Buffer.from(message.media.payload, 'base64');
       const chunk = audio.buffer.slice(audio.byteOffset, audio.byteOffset + audio.byteLength) as ArrayBuffer;
       if (deepgramOpen) dg.send(chunk);
@@ -304,6 +327,7 @@ wss.on('connection', (twilioSocket: WebSocket) => {
   });
 
   twilioSocket.on('close', () => {
+    clearTimeout(startDeadline);
     dg.finish();
     if (database && callSid) {
       void completeCapturedCall(database, callSid)
