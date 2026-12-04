@@ -116,21 +116,6 @@ export async function insertCapturedExtraction(database: Pool, capture: Extracti
   ]);
 }
 
-export async function completeCapturedCall(
-  database: Pool,
-  callSid: string,
-  summary?: string
-) {
-  await database.query(`
-    UPDATE calls
-    SET status = 'completed',
-        ended_at = COALESCE(ended_at, now()),
-        summary = COALESCE($2, summary),
-        updated_at = now()
-    WHERE twilio_call_sid = $1
-  `, [callSid, summary ?? null]);
-}
-
 export async function insertCallDecision(database: Pool, capture: TurnDecisionCapture) {
   await database.query(`
     INSERT INTO call_decisions (

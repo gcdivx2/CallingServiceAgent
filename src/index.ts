@@ -15,9 +15,10 @@ import { createDatabasePool } from './services/database.js';
 import {
   upsertCapturedCall,
   insertCapturedTurn,
-  insertCallDecision,
-  completeCapturedCall
+  insertCallDecision
 } from './services/conversation-capture.js';
+import { buildCallSummary } from './services/call-summary.js';
+import { createEmailSender, finishCall, startOutboxWorker } from './services/outbox.js';
 import type { VoiceEvent } from './types/events.js';
 import { ConversationStateManager, getRemainingFields, nextQuestion, FIXED_QUESTIONS, type ConversationFacts, type PersistedConversationState } from './services/conversation-state-machine.js';
 import type { TurnContext } from './services/openai.js';
@@ -53,6 +54,10 @@ const server = app.listen(config.port, () => {
 });
 
 const wss = new WebSocketServer({ noServer: true });
+const stopOutboxWorker = database
+  ? startOutboxWorker(database, createEmailSender(config.resendApiKey, config.emailFrom), `server-${process.pid}`)
+  : undefined;
+if (!config.ownerEmail) console.warn('OWNER_EMAIL is not set: call summaries are saved but not emailed.');
 const extract = createOpenAI(config.openaiApiKey, config.openaiModel);
 const tts = createTts(config.deepgramApiKey);
 
@@ -325,17 +330,28 @@ wss.on('connection', (twilioSocket: WebSocket) => {
   });
   dg.on('error', (error: unknown) => console.error('Deepgram error', error));
 
-  // Save one metrics row per call, after any turn still in progress has replied.
-  let metricsSaved = false;
-  function saveMetricsOnce() {
-    if (metricsSaved || !callSid) return;
-    metricsSaved = true;
+  // Once per call, after any turn still in progress has replied: save metrics, the summary, and queue the owner email.
+  let callEnded = false;
+  function endCallOnce() {
+    if (callEnded || !callSid) return;
+    callEnded = true;
     const endedAt = Date.now();
     void Promise.all([turnQueue, speechQueue]).then(async () => {
-      const summary = summarizeCallMetrics(metrics, endedAt);
-      console.log(`Call ${callSid} metrics: ${JSON.stringify(summary)}`);
-      if (database) await saveCallMetrics(database, callSid, summary);
-    }).catch(error => console.error('Failed to save call metrics', error));
+      const callMetrics = summarizeCallMetrics(metrics, endedAt);
+      console.log(`Call ${callSid} metrics: ${JSON.stringify(callMetrics)}`);
+      if (!database) return;
+      await saveCallMetrics(database, callSid, callMetrics)
+        .catch(error => console.error('Failed to save call metrics', error));
+      const state = await conversationStateManager?.load(callSid);
+      const summary = buildCallSummary({
+        from,
+        state: state?.state,
+        facts: state?.facts,
+        missingFields: state ? getRemainingFields(state.state, state.facts) : []
+      });
+      console.log(`Call ${callSid} summary:\n${summary.text}`);
+      await finishCall(database, callSid, summary, config.ownerEmail);
+    }).catch(error => console.error('Failed to finish call', error));
   }
 
   twilioSocket.on('message', (raw: RawData) => {
@@ -388,26 +404,19 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       console.log(`Caller heard ${message.mark?.name ?? 'an utterance'}`);
     } else if (message.event === 'stop') {
       dg.finish();
-      saveMetricsOnce();
-      if (database && callSid) {
-        void completeCapturedCall(database, callSid)
-          .catch(error => console.error('Failed to complete captured call', error));
-      }
+      endCallOnce();
     }
   });
 
   twilioSocket.on('close', () => {
     clearTimeout(startDeadline);
     dg.finish();
-    saveMetricsOnce();
-    if (database && callSid) {
-      void completeCapturedCall(database, callSid)
-        .catch(error => console.error('Failed to complete captured call', error));
-    }
+    endCallOnce();
   });
 });
 
 async function shutdown() {
+  stopOutboxWorker?.();
   wss.close();
   server.close(async () => {
     await database?.end();

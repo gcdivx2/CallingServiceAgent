@@ -15,8 +15,8 @@ Tracks progress against the slice plan in `design/project-design.md` section 8.
 - [x] 3. Hearing: Deepgram Nova-2 streaming, final transcripts stored as turns (endpointing not yet tuned)
 - [x] 4. Speaking: Deepgram Aura greeting, questions and emergency message over the WebSocket, mark events, pre-synthesized fixed lines, barge-in (Twilio `clear` when the caller talks over the agent, also mid-stream), streaming TTS (audio is sent as Deepgram produces it), and a pre-synthesized "say that once more" line when synthesizing a reply fails.
 - [x] 5. One AI turn: structured decision extracts facts; the state machine picks the next question
-- [ ] (partial) 6. Fact capture: facts persisted per turn; no end-of-call summary yet
-- [ ] 7. Owner notification: outbox worker sends the summary (currently posts each turn to Make instead)
+- [ ] (partial) 6. Fact capture: facts persisted per turn; end-of-call summary built from the saved facts (not AI-written) and saved on `calls.summary`. Not yet: reading the caller's number back to confirm it
+- [x] 7. Owner notification: at call end the summary and an `owner_summary_email` outbox event are saved in one transaction; an in-process worker sends it with Resend (retries after 1, 4, 9, 16 min, then `failed`). Needs `OWNER_EMAIL` and `RESEND_API_KEY`; without the key the email is only logged. Emergencies are flagged in the subject but only sent after the call ends; live escalation is Step 8
 - [ ] (partial) 8. Escalation basics: keyword hazard check escalates from any state (done); transfer to a person not started
 - [x] 9. Metrics: per-turn timing (speech-to-text, AI, speech, reply time after the caller stops) is logged, and one `call_metrics` row per call stores averages, the slowest reply, AI tokens, new speech characters, interruptions and an estimated cost (assumed list prices in `src/services/call-metrics.ts`, to be checked)
 
@@ -71,6 +71,9 @@ OPENAI_MODEL=gpt-5.4-mini
 MAKE_WEBHOOK_URL=
 MAKE_WEBHOOK_SECRET=
 TWILIO_AUTH_TOKEN=
+OWNER_EMAIL=
+RESEND_API_KEY=
+EMAIL_FROM=
 DATABASE_URL=
 PGSSLMODE=require
 DB_POOL_MAX=10
