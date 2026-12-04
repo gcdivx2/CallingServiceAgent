@@ -7,6 +7,7 @@ import { createDeepgram } from './services/deepgram.js';
 import { createOpenAI } from './services/openai.js';
 import { postToMake } from './services/make.js';
 import { TranscriptBuffer } from './services/transcript-buffer.js';
+import { detectHazard } from './services/hazard-check.js';
 import { createDatabasePool } from './services/database.js';
 import {
   upsertCapturedCall,
@@ -74,6 +75,9 @@ wss.on('connection', (twilioSocket: WebSocket) => {
         await insertCapturedTurn(database, callSid, finalText, turnSequence, confidence);
       }
 
+      const hazard = detectHazard(finalText);
+      if (hazard) console.warn(`Hazard keyword (${hazard}) on call ${callSid}; escalating`);
+
       const extraction = await extract(finalText);
 
       if (database && callSid) {
@@ -111,9 +115,13 @@ wss.on('connection', (twilioSocket: WebSocket) => {
           if (facts.appointmentPreference !== null) extractedFacts.appointmentPreference = facts.appointmentPreference;
           if (facts.humanAssistanceRequested) extractedFacts.humanAssistanceRequested = true;
           extractedFacts.urgency = extraction.payload.urgency;
+          if (hazard) {
+            extractedFacts.hazard = hazard;
+            extractedFacts.urgency = 'critical';
+          }
 
           await conversationStateManager.processTurn(callSid, {
-            suggestedState: extraction.payload.suggestedState,
+            suggestedState: hazard ? 'escalated' : extraction.payload.suggestedState,
             extractedFacts,
             nextQuestion: extraction.payload.nextQuestion,
             awaitingField: extraction.payload.missingFields[0]
@@ -130,6 +138,7 @@ wss.on('connection', (twilioSocket: WebSocket) => {
         from,
         to,
         transcript: finalText,
+        hazard: hazard ?? null,
         extraction: extraction.payload,
         occurredAt: new Date().toISOString()
       };

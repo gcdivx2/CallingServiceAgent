@@ -17,7 +17,7 @@ Tracks progress against the slice plan in `design/project-design.md` section 8.
 - [ ] (partial) 5. One AI turn: structured decision and state machine work; spoken text is not first in the schema yet
 - [ ] (partial) 6. Fact capture: facts persisted per turn; no end-of-call summary yet
 - [ ] 7. Owner notification: outbox worker sends the summary (currently posts each turn to Make instead)
-- [ ] 8. Escalation basics: transfer to a person, keyword hazard check from any state
+- [ ] (partial) 8. Escalation basics: keyword hazard check escalates from any state (done); transfer to a person not started
 - [ ] (partial) 9. Metrics: OpenAI latency and tokens recorded; no STT/TTS latency or per-call cost
 
 ## Known issues to fix before test calls

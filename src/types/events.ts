@@ -5,6 +5,7 @@ export type VoiceEvent = {
   from: string;
   to: string;
   transcript: string;
+  hazard: string | null;
   extraction: Record<string, unknown>;
   occurredAt: string;
 };

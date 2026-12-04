@@ -212,15 +212,14 @@ export function createOpenAI(apiKey: string, model: string) {
         outputTokens: completion.usage?.completion_tokens
       };
     } catch (error) {
-      if (error instanceof MalformedTurnDecisionError) {
-        return {
-          payload: conservativeTurnFallback(),
-          model,
-          promptVersion: 'voice-turn-v2-fallback',
-          latencyMs: Date.now() - startedAt
-        };
-      }
-      throw error;
+      // An outage or timeout gets the same conservative clarification as a malformed reply, so the turn is still recorded.
+      if (!(error instanceof MalformedTurnDecisionError)) console.error('OpenAI turn decision failed', error);
+      return {
+        payload: conservativeTurnFallback(),
+        model,
+        promptVersion: error instanceof MalformedTurnDecisionError ? 'voice-turn-v2-fallback' : 'voice-turn-v2-error',
+        latencyMs: Date.now() - startedAt
+      };
     }
   };
 }
