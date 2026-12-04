@@ -1,5 +1,6 @@
 // Fake Twilio caller: streams audio into /media-stream exactly as Twilio Media Streams would,
-// then prints what the server captured. Run the server first (npm run dev).
+// saves what the agent says back to a WAV file, then prints what the server captured.
+// Run the server first (npm run dev).
 //
 //   npm run fake-call -- "My kitchen sink is leaking" "I'm at 12 Oak Street"
 //   npm run fake-call -- --file recording.wav
@@ -69,6 +70,29 @@ const ws = new WebSocket(`${baseUrl.replace(/^http/, 'ws')}/media-stream`);
 await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
 const send = message => ws.send(JSON.stringify(message));
 
+// Collect the agent's speech and echo each mark once its audio would have finished playing, as Twilio does.
+const agentAudio = [];
+let unplayedBytes = 0;
+let playbackEndsAt = Date.now();
+let lastAgentMessageAt = 0;
+let marksHeard = 0;
+ws.on('message', raw => {
+  const message = JSON.parse(raw.toString());
+  lastAgentMessageAt = Date.now();
+  if (message.event === 'media') {
+    const bytes = Buffer.from(message.media.payload, 'base64');
+    agentAudio.push(bytes);
+    unplayedBytes += bytes.length;
+  } else if (message.event === 'mark') {
+    playbackEndsAt = Math.max(Date.now(), playbackEndsAt) + (unplayedBytes / SAMPLE_RATE) * 1000;
+    unplayedBytes = 0;
+    setTimeout(() => {
+      marksHeard += 1;
+      if (ws.readyState === WebSocket.OPEN) send({ event: 'mark', streamSid, mark: message.mark });
+    }, playbackEndsAt - Date.now());
+  }
+});
+
 send({ event: 'connected', protocol: 'Call', version: '1.0.0' });
 send({
   event: 'start',
@@ -84,6 +108,11 @@ send({
   }
 });
 
+// Like a real caller, listen to the greeting before speaking (up to 10 s).
+for (let waited = 0; waited < 10000 && marksHeard === 0; waited += 100) {
+  await new Promise(resolve => setTimeout(resolve, 100));
+}
+
 const startedAt = Date.now();
 for (let chunk = 0; chunk * FRAME_BYTES < audio.length; chunk++) {
   const frame = audio.subarray(chunk * FRAME_BYTES, (chunk + 1) * FRAME_BYTES);
@@ -97,8 +126,30 @@ for (let chunk = 0; chunk * FRAME_BYTES < audio.length; chunk++) {
   await new Promise(resolve => setTimeout(resolve, Math.max(0, due - Date.now())));
 }
 
+// Stay on the line until the agent has been quiet for 6 s after we stopped talking (up to 30 s),
+// which covers one AI decision plus speech synthesis, so its last reply is heard.
+const callerDoneAt = Date.now();
+const quietFor = () => Date.now() - Math.max(lastAgentMessageAt, callerDoneAt);
+for (let waited = 0; waited < 30000 && (quietFor() < 6000 || Date.now() < playbackEndsAt); waited += 250) {
+  await new Promise(resolve => setTimeout(resolve, 250));
+}
 send({ event: 'stop', streamSid, stop: { callSid, accountSid: 'ACfake' } });
 ws.close();
+
+if (agentAudio.length > 0) {
+  const data = Buffer.concat(agentAudio);
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0); header.writeUInt32LE(36 + data.length, 4); header.write('WAVE', 8);
+  header.write('fmt ', 12); header.writeUInt32LE(16, 16); header.writeUInt16LE(7, 20); // 7 = mu-law
+  header.writeUInt16LE(1, 22); header.writeUInt32LE(SAMPLE_RATE, 24); header.writeUInt32LE(SAMPLE_RATE, 28);
+  header.writeUInt16LE(1, 32); header.writeUInt16LE(8, 34);
+  header.write('data', 36); header.writeUInt32LE(data.length, 40);
+  const wavPath = path.join(os.tmpdir(), `${callSid}-agent.wav`);
+  fs.writeFileSync(wavPath, Buffer.concat([header, data]));
+  console.log(`Agent audio: ${(data.length / SAMPLE_RATE).toFixed(1)}s saved. Listen with: afplay ${wavPath}`);
+} else {
+  console.log('The agent sent no audio. Check the server log for "Agent speech failed".');
+}
 
 // 3. Report what was captured, once every turn has its AI decision.
 if (!process.env.DATABASE_URL) {

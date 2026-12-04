@@ -13,7 +13,7 @@ Tracks progress against the slice plan in `design/project-design.md` section 8.
 - [ ] (partial) 1. Setup: local PostgreSQL 18 and Node 26 done, server starts; still to do: Twilio number, tunnel, Twilio signature validation, Twilio fallback URL, A2P 10DLC registration submitted
 - [x] 2. Stream connects: call row on start, stop and close handled
 - [x] 3. Hearing: Deepgram Nova-2 streaming, final transcripts stored as turns (endpointing not yet tuned)
-- [ ] 4. Speaking: Deepgram Aura greeting sent back over the WebSocket, mark events
+- [ ] (partial) 4. Speaking: done: Deepgram Aura greeting, each next question and the emergency message sent back over the WebSocket, mark events confirm what was heard, fixed lines pre-synthesized. Not yet: barge-in (Twilio `clear` when the caller talks over the agent), streaming TTS, TTS failure fallback
 - [ ] (partial) 5. One AI turn: structured decision and state machine work; spoken text is not first in the schema yet
 - [ ] (partial) 6. Fact capture: facts persisted per turn; no end-of-call summary yet
 - [ ] 7. Owner notification: outbox worker sends the summary (currently posts each turn to Make instead)
@@ -24,8 +24,10 @@ Tracks progress against the slice plan in `design/project-design.md` section 8.
 
 1. The Make event (now optional) sends empty `from` and `to` (the database row does have them from the inbound webhook).
 2. The AI picks its own next question from the context it is given, so it can still skip ahead (on turn 1 of a fake call it asked for the name before the address). If this persists, have the state machine choose the next field and let the model only phrase it.
-3. OpenAI decisions take about 1.5-2.9 s per turn in fake calls, close to the whole 2.5 s first-response budget before STT and TTS.
-4. The `assess_urgency` step never asks anything: OpenAI must return an urgency every turn (default `normal`), so urgency is always filled from the first turn.
+3. Response time per turn is OpenAI (about 1.5-2.9 s) plus speech for new lines (about 0.5-0.75 s), so a reply can take 2-3.5 s after the caller stops talking, over the 2.5 s budget. Next levers: streaming TTS, and speaking a short acknowledgement while the AI decides.
+4. The agent talks over the caller: there is no barge-in yet, and the fake caller waits politely, so this only shows on real calls.
+5. A leading "I" was dropped once ("Smell gas in the basement") even with the greeting first; watch for it in real calls.
+6. The `assess_urgency` step never asks anything: OpenAI must return an urgency every turn (default `normal`), so urgency is always filled from the first turn.
 
 Also fixed 2026-12-04: the caller's first words were dropped (the Deepgram SDK never sends audio queued before its socket opens, so the server now holds it), and the AI now gets the call step, known facts and remaining questions each turn (prompt voice-turn-v3), so it stops re-asking.
 

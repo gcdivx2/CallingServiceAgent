@@ -8,6 +8,7 @@ import { createOpenAI } from './services/openai.js';
 import { postToMake } from './services/make.js';
 import { TranscriptBuffer } from './services/transcript-buffer.js';
 import { detectHazard } from './services/hazard-check.js';
+import { createTts } from './services/tts.js';
 import { createDatabasePool } from './services/database.js';
 import {
   upsertCapturedCall,
@@ -47,6 +48,18 @@ const server = app.listen(config.port, () => {
 
 const wss = new WebSocketServer({ noServer: true });
 const extract = createOpenAI(config.openaiApiKey, config.openaiModel);
+const tts = createTts(config.deepgramApiKey);
+
+// shortcut: fixed wording for every company, move to company settings in Slice 2.
+const GREETING = "Hi, thanks for calling. I'm an automated assistant. How can I help you today?";
+// Only says what the system actually does today: owner alerts are not built yet (Slice 1 step 7).
+const EMERGENCY_MESSAGE = 'This sounds like it could be an emergency. If anyone is in danger, or you smell gas, '
+  + 'please leave the building now and call 911. I have marked this call as urgent.';
+const HUMAN_REQUEST_MESSAGE = "I've noted that you'd like to speak with a person. Can I get your name and the best number to reach you?";
+// Synthesize the fixed lines at startup so callers don't wait for them.
+for (const line of [GREETING, EMERGENCY_MESSAGE, HUMAN_REQUEST_MESSAGE]) {
+  tts(line).catch(error => console.error('Failed to pre-synthesize agent line', error));
+}
 
 server.on('upgrade', (request, socket, head) => {
   if (request.url !== '/media-stream') {
@@ -65,6 +78,33 @@ wss.on('connection', (twilioSocket: WebSocket) => {
   const buffer = new TranscriptBuffer();
   const dg = createDeepgram(config.deepgramApiKey);
   const conversationStateManager = database ? new ConversationStateManager(database) : undefined;
+
+  // Agent speech goes back to Twilio in order. Each utterance ends with a mark that Twilio
+  // echoes back once the caller has heard it.
+  let speechQueue = Promise.resolve();
+  let utteranceCount = 0;
+  function speak(text: string) {
+    if (!text.trim()) return;
+    speechQueue = speechQueue.then(async () => {
+      if (!streamSid || twilioSocket.readyState !== twilioSocket.OPEN) return;
+      try {
+        const startedAt = Date.now();
+        const audio = await tts(text);
+        for (let offset = 0; offset < audio.length; offset += 160) {
+          twilioSocket.send(JSON.stringify({
+            event: 'media',
+            streamSid,
+            media: { payload: audio.subarray(offset, offset + 160).toString('base64') }
+          }));
+        }
+        utteranceCount += 1;
+        twilioSocket.send(JSON.stringify({ event: 'mark', streamSid, mark: { name: `utterance-${utteranceCount}` } }));
+        console.log(`Agent says (TTS ${Date.now() - startedAt} ms): ${text}`);
+      } catch (error) {
+        console.error('Agent speech failed', error);
+      }
+    });
+  }
 
   // Turns run one at a time per call, so a slow OpenAI reply can't let an older turn overwrite a newer one.
   let turnQueue = Promise.resolve();
@@ -93,6 +133,7 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       }
 
       const extraction = await extract(finalText, context);
+      let stateAfter: string | undefined;
 
       if (database && callSid) {
         await insertCallDecision(database, {
@@ -134,16 +175,21 @@ wss.on('connection', (twilioSocket: WebSocket) => {
             extractedFacts.urgency = 'critical';
           }
 
-          await conversationStateManager.processTurn(callSid, {
+          stateAfter = (await conversationStateManager.processTurn(callSid, {
             suggestedState: hazard ? 'escalated' : extraction.payload.suggestedState,
             extractedFacts,
             nextQuestion: extraction.payload.nextQuestion,
             awaitingField: extraction.payload.missingFields[0]
-          }, extraction.promptVersion, extraction.model, turnSequence);
+          }, extraction.promptVersion, extraction.model, turnSequence)).state;
         } catch (error) {
           console.error('Conversation state update failed', error);
         }
       }
+
+      const justEscalated = stateAfter === 'escalated' && context?.state !== 'escalated';
+      if (hazard && (justEscalated || !conversationStateManager)) speak(EMERGENCY_MESSAGE);
+      else if (justEscalated) speak(HUMAN_REQUEST_MESSAGE);
+      else speak(extraction.payload.nextQuestion);
 
       const event: VoiceEvent = {
         eventId: randomUUID(),
@@ -200,6 +246,7 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       streamSid?: string;
       start?: { callSid?: string; customParameters?: Record<string, string> };
       media?: { payload?: string };
+      mark?: { name?: string };
     };
     try {
       message = JSON.parse(raw.toString());
@@ -210,6 +257,7 @@ wss.on('connection', (twilioSocket: WebSocket) => {
     if (message.event === 'start') {
       streamSid = message.streamSid ?? '';
       callSid = message.start?.callSid ?? message.start?.customParameters?.callSid ?? '';
+      speak(GREETING);
       if (database && callSid) {
         void upsertCapturedCall(database, {
           callSid,
@@ -224,6 +272,8 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       const chunk = audio.buffer.slice(audio.byteOffset, audio.byteOffset + audio.byteLength) as ArrayBuffer;
       if (deepgramOpen) dg.send(chunk);
       else if (earlyAudio.length < 500) earlyAudio.push(chunk);
+    } else if (message.event === 'mark') {
+      console.log(`Caller heard ${message.mark?.name ?? 'an utterance'}`);
     } else if (message.event === 'stop') {
       dg.finish();
       if (database && callSid) {
