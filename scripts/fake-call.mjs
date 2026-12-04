@@ -249,6 +249,13 @@ const state = (await db.query(`
   SELECT cs.state, cs.facts, cs.missing_fields, c.status
   FROM conversation_states cs JOIN calls c ON c.id = cs.call_id
   WHERE c.twilio_call_sid = $1`, [callSid])).rows[0];
+// The server saves call metrics once the call ends and any last reply has gone out.
+let callMetrics;
+for (let waited = 0; waited < 10000 && !callMetrics; waited += 500) {
+  callMetrics = (await db.query(`
+    SELECT m.* FROM call_metrics m JOIN calls c ON c.id = m.call_id WHERE c.twilio_call_sid = $1`, [callSid])).rows[0];
+  if (!callMetrics) await new Promise(resolve => setTimeout(resolve, 500));
+}
 await db.end();
 
 if (rows.length === 0) console.log('No turns captured. Check the server log for Deepgram errors.');
@@ -256,6 +263,13 @@ for (const row of rows) {
   console.log(`\nTurn ${row.sequence}: "${row.text}"`);
   console.log(`  urgency ${row.urgency ?? '(no decision yet)'}, ${row.latency_ms ?? '?'} ms, ${row.prompt_version ?? ''}`);
   console.log(`  AI would ask: ${row.next_question ?? ''}`);
+}
+if (callMetrics) {
+  const m = callMetrics;
+  console.log(`\nTiming per turn (average): speech-to-text ${m.deepgram_latency_ms} ms, AI ${m.openai_latency_ms} ms, speech ${m.tts_latency_ms} ms`);
+  console.log(`Reply after caller stopped talking: average ${m.response_latency_ms} ms, slowest ${m.max_response_latency_ms} ms (goal: under 2500)`);
+  console.log(`Usage: ${m.duration_seconds}s call, ${m.turn_count} turns, ${m.openai_input_tokens}/${m.openai_output_tokens} AI tokens in/out, ${m.tts_characters} new speech characters, ${m.interruption_count} interruptions`);
+  console.log(`Estimated cost: USD ${Number(m.cost_estimate_usd).toFixed(4)} (assumed list prices)`);
 }
 if (state) {
   console.log(`\nCall status: ${state.status}, conversation state: ${state.state}`);

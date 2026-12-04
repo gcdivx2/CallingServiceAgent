@@ -10,6 +10,7 @@ import { TranscriptBuffer } from './services/transcript-buffer.js';
 import { detectHazard } from './services/hazard-check.js';
 import { createTts } from './services/tts.js';
 import { isValidStreamToken } from './services/twilio-auth.js';
+import { createCallMetrics, saveCallMetrics, summarizeCallMetrics } from './services/call-metrics.js';
 import { createDatabasePool } from './services/database.js';
 import {
   upsertCapturedCall,
@@ -94,7 +95,9 @@ wss.on('connection', (twilioSocket: WebSocket) => {
 
   // Agent speech goes back to Twilio in order. Each utterance ends with a mark that Twilio
   // echoes back once the caller has heard it.
-  let speechQueue = Promise.resolve();
+  let speechQueue: Promise<unknown> = Promise.resolve();
+  const metrics = createCallMetrics();
+  let audioStartedAt = 0; // when the first caller audio frame arrived; Deepgram timestamps count from here
   let utteranceCount = 0;
   // Marks sent but not yet echoed by Twilio: while any remain, the caller is still hearing the agent.
   const unheardMarks = new Set<string>();
@@ -104,15 +107,20 @@ wss.on('connection', (twilioSocket: WebSocket) => {
     if (unheardMarks.size === 0 || !streamSid || twilioSocket.readyState !== twilioSocket.OPEN) return;
     twilioSocket.send(JSON.stringify({ event: 'clear', streamSid }));
     unheardMarks.clear();
+    metrics.interruptions += 1;
     console.log('Caller talked over the agent; stopped playback');
   }
-  function speak(text: string) {
-    if (!text.trim()) return;
-    speechQueue = speechQueue.then(async () => {
-      if (!streamSid || twilioSocket.readyState !== twilioSocket.OPEN) return;
+  // Resolves with the time the audio was handed to Twilio, or undefined if nothing was sent.
+  function speak(text: string): Promise<number | undefined> {
+    if (!text.trim()) return Promise.resolve(undefined);
+    const spoken = speechQueue.then(async () => {
+      if (!streamSid || twilioSocket.readyState !== twilioSocket.OPEN) return undefined;
       try {
         const startedAt = Date.now();
+        if (!tts.isCached(text)) metrics.ttsCharacters += text.length;
         const audio = await tts(text);
+        metrics.textToSpeechMs.push(Date.now() - startedAt);
+        metrics.agentSpeakingSeconds += audio.length / 8000;
         for (let offset = 0; offset < audio.length; offset += 160) {
           twilioSocket.send(JSON.stringify({
             event: 'media',
@@ -125,16 +133,20 @@ wss.on('connection', (twilioSocket: WebSocket) => {
         unheardMarks.add(markName);
         twilioSocket.send(JSON.stringify({ event: 'mark', streamSid, mark: { name: markName } }));
         console.log(`Agent says (TTS ${Date.now() - startedAt} ms): ${text}`);
+        return Date.now();
       } catch (error) {
         console.error('Agent speech failed', error);
+        return undefined;
       }
     });
+    speechQueue = spoken;
+    return spoken;
   }
 
   // Turns run one at a time per call, so a slow OpenAI reply can't let an older turn overwrite a newer one.
   let turnQueue = Promise.resolve();
 
-  async function handleTurn(finalText: string, confidence?: number) {
+  async function handleTurn(finalText: string, confidence: number | undefined, callerStoppedAt: number) {
     try {
       turnSequence += 1;
       if (database && callSid) {
@@ -158,6 +170,9 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       }
 
       const extraction = await extract(finalText, context);
+      metrics.openaiMs.push(extraction.latencyMs);
+      metrics.openaiInputTokens += extraction.inputTokens ?? 0;
+      metrics.openaiOutputTokens += extraction.outputTokens ?? 0;
       let updated: PersistedConversationState | undefined;
 
       if (database && callSid) {
@@ -216,10 +231,21 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       // caller to repeat when it couldn't understand them, or when there is no database.
       const justEscalated = updated?.state === 'escalated' && context?.state !== 'escalated';
       const misunderstood = /-(fallback|error)$/.test(extraction.promptVersion);
-      if (hazard && (justEscalated || !updated)) speak(EMERGENCY_MESSAGE);
-      else if (justEscalated) speak(HUMAN_REQUEST_MESSAGE);
-      else if (!updated || misunderstood) speak(extraction.payload.nextQuestion);
-      else if (!(updated.state === 'completed' && context?.state === 'completed')) speak(nextQuestion(updated.state, updated.facts));
+      let reply: string | undefined;
+      if (hazard && (justEscalated || !updated)) reply = EMERGENCY_MESSAGE;
+      else if (justEscalated) reply = HUMAN_REQUEST_MESSAGE;
+      else if (!updated || misunderstood) reply = extraction.payload.nextQuestion;
+      else if (!(updated.state === 'completed' && context?.state === 'completed')) reply = nextQuestion(updated.state, updated.facts);
+      if (reply) {
+        // Response time is what the caller feels: from when they stopped talking to when the reply goes out.
+        const turn = turnSequence;
+        void speak(reply).then(sentAt => {
+          if (!sentAt) return;
+          metrics.responseMs.push(sentAt - callerStoppedAt);
+          const stt = metrics.speechToTextMs.at(-1);
+          console.log(`Turn ${turn} timing: speech-to-text ${Math.round(stt ?? 0)} ms, AI ${extraction.latencyMs} ms, reply sent ${Math.round(sentAt - callerStoppedAt)} ms after the caller stopped`);
+        });
+      }
 
       const event: VoiceEvent = {
         eventId: randomUUID(),
@@ -255,6 +281,8 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       channel?: { alternatives?: Array<{ transcript?: string; confidence?: number }> };
       is_final?: boolean;
       speech_final?: boolean;
+      start?: number;
+      duration?: number;
     };
     const alternative = payload.channel?.alternatives?.[0];
     const transcript = alternative?.transcript?.trim();
@@ -267,10 +295,28 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       const finalText = buffer.take();
       if (!finalText) return;
       const confidence = alternative?.confidence;
-      turnQueue = turnQueue.then(() => handleTurn(finalText, confidence));
+      // Deepgram reports where the words sit in the audio stream; the caller stopped talking at start + duration.
+      const callerStoppedAt = audioStartedAt + ((payload.start ?? 0) + (payload.duration ?? 0)) * 1000;
+      metrics.speechToTextMs.push(Date.now() - callerStoppedAt);
+      metrics.callerSpeakingSeconds += payload.duration ?? 0;
+      if (confidence !== undefined) metrics.confidences.push(confidence);
+      turnQueue = turnQueue.then(() => handleTurn(finalText, confidence, callerStoppedAt));
     }
   });
   dg.on('error', (error: unknown) => console.error('Deepgram error', error));
+
+  // Save one metrics row per call, after any turn still in progress has replied.
+  let metricsSaved = false;
+  function saveMetricsOnce() {
+    if (metricsSaved || !callSid) return;
+    metricsSaved = true;
+    const endedAt = Date.now();
+    void Promise.all([turnQueue, speechQueue]).then(async () => {
+      const summary = summarizeCallMetrics(metrics, endedAt);
+      console.log(`Call ${callSid} metrics: ${JSON.stringify(summary)}`);
+      if (database) await saveCallMetrics(database, callSid, summary);
+    }).catch(error => console.error('Failed to save call metrics', error));
+  }
 
   twilioSocket.on('message', (raw: RawData) => {
     let message: {
@@ -311,6 +357,7 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       }
     } else if (message.event === 'media' && callSid && message.media?.payload) {
       const audio = Buffer.from(message.media.payload, 'base64');
+      if (!audioStartedAt) audioStartedAt = Date.now();
       const chunk = audio.buffer.slice(audio.byteOffset, audio.byteOffset + audio.byteLength) as ArrayBuffer;
       if (deepgramOpen) dg.send(chunk);
       else if (earlyAudio.length < 500) earlyAudio.push(chunk);
@@ -319,6 +366,7 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       console.log(`Caller heard ${message.mark?.name ?? 'an utterance'}`);
     } else if (message.event === 'stop') {
       dg.finish();
+      saveMetricsOnce();
       if (database && callSid) {
         void completeCapturedCall(database, callSid)
           .catch(error => console.error('Failed to complete captured call', error));
@@ -329,6 +377,7 @@ wss.on('connection', (twilioSocket: WebSocket) => {
   twilioSocket.on('close', () => {
     clearTimeout(startDeadline);
     dg.finish();
+    saveMetricsOnce();
     if (database && callSid) {
       void completeCapturedCall(database, callSid)
         .catch(error => console.error('Failed to complete captured call', error));

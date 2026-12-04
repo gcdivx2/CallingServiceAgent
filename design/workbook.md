@@ -18,12 +18,12 @@ Tracks progress against the slice plan in `design/project-design.md` section 8.
 - [ ] (partial) 6. Fact capture: facts persisted per turn; no end-of-call summary yet
 - [ ] 7. Owner notification: outbox worker sends the summary (currently posts each turn to Make instead)
 - [ ] (partial) 8. Escalation basics: keyword hazard check escalates from any state (done); transfer to a person not started
-- [ ] (partial) 9. Metrics: OpenAI latency and tokens recorded; no STT/TTS latency or per-call cost
+- [x] 9. Metrics: per-turn timing (speech-to-text, AI, speech, reply time after the caller stops) is logged, and one `call_metrics` row per call stores averages, the slowest reply, AI tokens, new speech characters, interruptions and an estimated cost (assumed list prices in `src/services/call-metrics.ts`, to be checked)
 
 ## Known issues to fix before test calls
 
 1. The Make event (now optional) sends empty `from` and `to` (the database row does have them from the inbound webhook).
-2. Response time per turn is now mostly the OpenAI decision (about 1.5-2.9 s): the agent's lines are fixed and pre-synthesized, except the confirmation read-back (about 1.5-1.8 s of speech). Next lever: a faster model or speaking a short acknowledgement while the AI decides.
+2. Replies go out about 1.8-2.9 s after the caller stops (average 2.3 s in a four-turn fake call); speech-to-text adds about 0.1-0.2 s, fixed speech is instant, and the rest is the OpenAI decision. The slowest turn is over the 2.5 s budget. Next lever: a faster model, or speaking a short acknowledgement while the AI decides. A four-turn fake call was estimated at about 1.3 cents.
 3. Deepgram sometimes transcribes a short, low-confidence word from silence ("I", confidence 0.33, in a fake call), which becomes a phantom turn. Barge-in reacts to any interim words, so line noise could also cut the agent off. Check both on real calls before picking a confidence cutoff.
 4. A leading "I" was dropped once ("Smell gas in the basement") even with the greeting first; watch for it in real calls.
 5. The `assess_urgency` step never asks anything: OpenAI must return an urgency every turn (default `normal`), so urgency is always filled from the first turn.

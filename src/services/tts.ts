@@ -23,7 +23,7 @@ export function createTts(apiKey: string) {
     return Buffer.from(await response.arrayBuffer());
   };
 
-  return (text: string): Promise<Buffer> => {
+  const tts = (text: string): Promise<Buffer> => {
     let audio = cache.get(text);
     if (!audio) {
       audio = synthesize(text);
@@ -32,4 +32,6 @@ export function createTts(apiKey: string) {
     }
     return audio;
   };
+  // Lets callers count only the characters that are actually billed.
+  return Object.assign(tts, { isCached: (text: string) => cache.has(text) });
 }
