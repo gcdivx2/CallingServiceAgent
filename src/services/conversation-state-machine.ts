@@ -157,6 +157,41 @@ export function applyConversationTurn(
   return { state, facts: mergedFacts, missingFields: getMissingConversationFields(state, mergedFacts) };
 }
 
+// The agent's next line comes from the state machine, not the model, so questions always follow
+// the call order. Fixed wording also means the speech is cached and plays instantly.
+const QUESTIONS: Record<string, string> = {
+  serviceCategory: 'What kind of service do you need, like plumbing, heating, or electrical?',
+  problemDescription: 'Can you tell me a bit about the problem?',
+  address: "What's the address where you need the service?",
+  callerName: 'Can I get your name, please?',
+  callerPhone: "What's the best phone number to reach you?",
+  urgency: 'How urgent is this? Is it happening right now, or can it wait a day or two?',
+  callbackOrAppointmentPreference: 'Would you like someone to call you back, or would you prefer to schedule an appointment?'
+};
+
+const CLOSING = "Thank you, I've recorded everything. Have a good day.";
+const ALL_NOTED = "Thank you, I've noted everything.";
+
+export const FIXED_QUESTIONS = [...Object.values(QUESTIONS), "Can you tell me what's going on?", CLOSING, ALL_NOTED];
+
+export function nextQuestion(state: ConversationState, facts: ConversationFacts): string {
+  if (state === 'completed') return CLOSING;
+  if (state === 'escalated') {
+    // Keep collecting the details someone will need to reach the caller.
+    const missing = (['callerName', 'callerPhone', 'address'] as const).find(field => !facts[field]);
+    return missing ? QUESTIONS[missing] : ALL_NOTED;
+  }
+  const missing = getMissingConversationFields(state, facts);
+  if (missing.includes('serviceCategory') && missing.includes('problemDescription')) {
+    return "Can you tell me what's going on?";
+  }
+  if (missing[0] === 'confirmed') {
+    const choice = facts.appointmentPreference ? `an appointment ${facts.appointmentPreference}` : `a call back ${facts.callbackPreference}`;
+    return `Just to confirm, you'd like ${choice}. Is that right?`;
+  }
+  return QUESTIONS[missing[0]] ?? "Is there anything else I can help with?";
+}
+
 // Everything still to collect from this step to the end of the call, in the order the agent should ask.
 export function getRemainingFields(state: ConversationState, facts: ConversationFacts): string[] {
   const remaining: string[] = [];

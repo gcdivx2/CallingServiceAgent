@@ -6,6 +6,7 @@ import {
   getRemainingFields,
   InvalidConversationTransitionError,
   mergeConversationFacts,
+  nextQuestion,
   validateConversationTransition
 } from '../src/services/conversation-state-machine.js';
 
@@ -91,6 +92,27 @@ describe('ConversationStateMachine', () => {
       serviceCategory: 'plumbing', problemDescription: 'Leak', address: '12 Oak St', urgency: 'normal'
     })).toEqual(['callerName', 'callerPhone', 'callbackOrAppointmentPreference', 'confirmed']);
     expect(getRemainingFields('escalated', {})).toEqual([]);
+  });
+
+  it('asks for the first missing fact of the current step', () => {
+    expect(nextQuestion('identify_service', {})).toBe("Can you tell me what's going on?");
+    expect(nextQuestion('identify_location', { serviceCategory: 'plumbing' })).toBe("What's the address where you need the service?");
+    expect(nextQuestion('collect_caller_details', { callerName: 'Jane' })).toBe("What's the best phone number to reach you?");
+  });
+
+  it('asks for the address before the name after the problem is described', () => {
+    const turn = applyConversationTurn('greeted', {}, {
+      extractedFacts: { serviceCategory: 'plumbing', problemDescription: 'Sink leaking' }
+    });
+    expect(nextQuestion(turn.state, turn.facts)).toBe("What's the address where you need the service?");
+  });
+
+  it('reads back the choice to confirm, and keeps collecting contact details after escalation', () => {
+    expect(nextQuestion('confirm_action', { callbackPreference: 'tomorrow morning' }))
+      .toBe("Just to confirm, you'd like a call back tomorrow morning. Is that right?");
+    expect(nextQuestion('escalated', { callerName: 'Jane' })).toBe("What's the best phone number to reach you?");
+    expect(nextQuestion('escalated', { callerName: 'Jane', callerPhone: '5550142', address: '12 Oak St' }))
+      .toBe("Thank you, I've noted everything.");
   });
 
   it('never downgrades urgency', () => {

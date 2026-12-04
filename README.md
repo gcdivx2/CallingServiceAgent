@@ -40,6 +40,6 @@ To try a call without Twilio, keep the server running and stream spoken sentence
 npm run fake-call -- "My kitchen sink is leaking" "I'm at 12 Oak Street"
 ```
 
-It prints each transcribed turn, the AI's decision and the final conversation state. `--file recording.wav` streams a recording instead. The Make webhook is optional; without it, turns are only stored in PostgreSQL.
+It takes turns like a real caller (waits for the greeting and for each reply before the next sentence), prints each transcribed turn, the AI's decision and the final conversation state, and saves a recording of both sides to a WAV file you can play with `afplay`. `--file recording.wav` streams a recording instead. `--barge-in` makes the caller talk over each reply, to check that the agent stops. The Make webhook is optional; without it, turns are only stored in PostgreSQL.
 
 `npm test`, `npm run lint` and `npm run build` check the code. `GET /health` reports database connectivity when `DATABASE_URL` is set. On Render, set `PGSSLMODE=require` when the database requires TLS.
