@@ -10,7 +10,7 @@ Tracks progress against the slice plan in `design/project-design.md` section 8.
 
 ## Slice 1 progress
 
-- [ ] 1. Setup: Twilio number, PostgreSQL, tunnel, Twilio signature validation, Twilio fallback URL, A2P 10DLC registration submitted
+- [ ] (partial) 1. Setup: local PostgreSQL 18 and Node 26 done, server starts; still to do: Twilio number, tunnel, Twilio signature validation, Twilio fallback URL, A2P 10DLC registration submitted
 - [x] 2. Stream connects: call row on start, stop and close handled
 - [x] 3. Hearing: Deepgram Nova-2 streaming, final transcripts stored as turns (endpointing not yet tuned)
 - [ ] 4. Speaking: Deepgram Aura greeting sent back over the WebSocket, mark events
@@ -74,8 +74,8 @@ PORT=3000
 
 ## Deferred environment tasks
 
-- Install local PostgreSQL on the new Mac only.
-- Create and migrate the local `calling_service_agent` database.
+- [x] Install local PostgreSQL on the new Mac (PostgreSQL 18 via Homebrew).
+- [x] Create and migrate the local `calling_service_agent` database.
 - Complete Twilio account setup and purchase a test number.
 - Configure a public development URL for Twilio webhooks.
 - Run end-to-end Twilio, Deepgram, OpenAI, and TTS calls.
