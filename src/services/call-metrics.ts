@@ -1,14 +1,14 @@
 import type { Pool } from 'pg';
 
-// shortcut: assumed USD list prices (gpt-4o-mini, Deepgram Nova-2 streaming and Aura-2, Twilio inbound
-// voice plus Media Streams). Check each provider's current pricing and update before using costs for pricing decisions.
+// shortcut: USD pay-as-you-go list prices checked 2026-12-04 on each provider's pricing page (gpt-5.4-mini, Deepgram
+// Nova-2 streaming and Aura-2, Twilio inbound local voice plus Media Streams). Recheck before using costs for pricing decisions.
 export const ASSUMED_RATES_USD = {
-  openaiInputPerMillionTokens: 0.15,
-  openaiOutputPerMillionTokens: 0.6,
+  openaiInputPerMillionTokens: 0.75,
+  openaiOutputPerMillionTokens: 4.5,
   deepgramSpeechToTextPerMinute: 0.0058,
   deepgramTextToSpeechPerThousandCharacters: 0.03,
   twilioVoicePerMinute: 0.0085,
-  twilioMediaStreamPerMinute: 0.004
+  twilioMediaStreamPerMinute: 0.0044
 };
 
 export type CallMetrics = {

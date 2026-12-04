@@ -23,7 +23,7 @@ Tracks progress against the slice plan in `design/project-design.md` section 8.
 ## Known issues to fix before test calls
 
 1. The Make event (now optional) sends empty `from` and `to` (the database row does have them from the inbound webhook).
-2. Replies go out about 1.8-2.9 s after the caller stops (average 2.3 s in a four-turn fake call); speech-to-text adds about 0.1-0.2 s, fixed speech is instant, and the rest is the OpenAI decision. The slowest turn is over the 2.5 s budget. Next lever: a faster model, or speaking a short acknowledgement while the AI decides. A four-turn fake call was estimated at about 1.3 cents.
+2. Replies go out about 1.0-1.2 s after the caller stops with `gpt-5.4-mini` (was 1.8-2.9 s with `gpt-4o-mini`); speech-to-text adds about 0.1-0.2 s and the AI decision about 0.8-1.0 s. The one remaining slow reply is the confirmation read-back, which is not pre-synthesized: Deepgram TTS took 2.1 s, for a 3.1 s reply. Next lever: streaming TTS (Step 4). Model benchmark on 2026-12-04, five extraction cases twice each: `gpt-5.4-mini` median 0.8 s, 10/10 correct; `gpt-5.4-nano` 1.6 s; `gpt-5.6-luna` 1.6 s; `gpt-4o-mini` 1.7 s; `gpt-5-nano` 1.2 s but 8/10 correct; `gpt-4.1-nano` is retired. A four-turn fake call now costs about 1.5 cents (was 1.3 cents), using list prices checked the same day.
 3. Deepgram sometimes transcribes a short, low-confidence word from silence ("I", confidence 0.33, in a fake call), which becomes a phantom turn. Barge-in reacts to any interim words, so line noise could also cut the agent off. Check both on real calls before picking a confidence cutoff.
 4. A leading "I" was dropped once ("Smell gas in the basement") even with the greeting first; watch for it in real calls.
 5. The `assess_urgency` step never asks anything: OpenAI must return an urgency every turn (default `normal`), so urgency is always filled from the first turn.
@@ -66,7 +66,7 @@ Fixed 2026-12-04 (from the review of ai-playground PR #4): model state suggestio
 PUBLIC_BASE_URL=
 DEEPGRAM_API_KEY=
 OPENAI_API_KEY=
-OPENAI_MODEL=gpt-4o-mini
+OPENAI_MODEL=gpt-5.4-mini
 MAKE_WEBHOOK_URL=
 MAKE_WEBHOOK_SECRET=
 TWILIO_AUTH_TOKEN=

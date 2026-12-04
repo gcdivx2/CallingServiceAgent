@@ -22,7 +22,7 @@ describe('call metrics', () => {
     metrics.openaiInputTokens = 1_000_000;
     metrics.openaiOutputTokens = 1_000_000;
     metrics.ttsCharacters = 1000;
-    // 0.15 + 0.60 for tokens, 0.03 for speech, one minute of 0.0058 + 0.0085 + 0.004
-    expect(estimateCallCostUsd(metrics, 60)).toBeCloseTo(0.7983, 4);
+    // 0.75 + 4.50 for tokens, 0.03 for speech, one minute of 0.0058 + 0.0085 + 0.0044
+    expect(estimateCallCostUsd(metrics, 60)).toBeCloseTo(5.2987, 4);
   });
 });
