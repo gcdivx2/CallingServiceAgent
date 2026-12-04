@@ -1,5 +1,5 @@
 // Fake Twilio caller: streams audio into /media-stream exactly as Twilio Media Streams would,
-// saves what the agent says back to a WAV file, then prints what the server captured.
+// takes turns with the agent, saves a recording of both sides, then prints what the server captured.
 // Run the server first (npm run dev).
 //
 //   npm run fake-call -- "My kitchen sink is leaking" "I'm at 12 Oak Street"
@@ -53,10 +53,10 @@ function sayToMulaw(text) {
 
 const silence = seconds => Buffer.alloc(Math.round(seconds * SAMPLE_RATE), MULAW_SILENCE);
 const segments = args[0] === '--file' ? [toMulaw(args[1])] : args.map(sayToMulaw);
-const audio = Buffer.concat(segments.flatMap(segment => [segment, silence(PAUSE_SECONDS)]).concat(silence(1)));
 fs.rmSync(tmp, { recursive: true, force: true });
 
-console.log(`Call ${callSid}: ${segments.length} segment(s), ${(audio.length / SAMPLE_RATE).toFixed(1)}s of audio`);
+const speechSeconds = segments.reduce((total, segment) => total + segment.length, 0) / SAMPLE_RATE;
+console.log(`Call ${callSid}: ${segments.length} segment(s), ${speechSeconds.toFixed(1)}s of caller speech`);
 
 // 1. The inbound webhook Twilio calls first.
 const inbound = await fetch(`${baseUrl}/voice/inbound`, {
@@ -70,10 +70,12 @@ const ws = new WebSocket(`${baseUrl.replace(/^http/, 'ws')}/media-stream`);
 await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
 const send = message => ws.send(JSON.stringify(message));
 
-// Collect the agent's speech and echo each mark once its audio would have finished playing, as Twilio does.
-const agentAudio = [];
-let unplayedBytes = 0;
-let playbackEndsAt = Date.now();
+// Both sides go on one call timeline (in samples since the stream opened) so the recording sounds like the call.
+// Agent audio plays back to back as it arrives, and each mark is echoed once its audio has played, as Twilio does.
+const streamOpenedAt = Date.now();
+const nowSample = () => Math.round(((Date.now() - streamOpenedAt) * SAMPLE_RATE) / 1000);
+const recording = []; // { at, bytes }
+let agentPlaysUntil = 0; // sample where the agent's queued speech ends
 let lastAgentMessageAt = 0;
 let marksHeard = 0;
 ws.on('message', raw => {
@@ -81,15 +83,15 @@ ws.on('message', raw => {
   lastAgentMessageAt = Date.now();
   if (message.event === 'media') {
     const bytes = Buffer.from(message.media.payload, 'base64');
-    agentAudio.push(bytes);
-    unplayedBytes += bytes.length;
+    const at = Math.max(nowSample(), agentPlaysUntil);
+    recording.push({ at, bytes });
+    agentPlaysUntil = at + bytes.length;
   } else if (message.event === 'mark') {
-    playbackEndsAt = Math.max(Date.now(), playbackEndsAt) + (unplayedBytes / SAMPLE_RATE) * 1000;
-    unplayedBytes = 0;
+    const playedAt = streamOpenedAt + (agentPlaysUntil * 1000) / SAMPLE_RATE;
     setTimeout(() => {
       marksHeard += 1;
       if (ws.readyState === WebSocket.OPEN) send({ event: 'mark', streamSid, mark: message.mark });
-    }, playbackEndsAt - Date.now());
+    }, Math.max(0, playedAt - Date.now()));
   }
 });
 
@@ -113,43 +115,73 @@ for (let waited = 0; waited < 10000 && marksHeard === 0; waited += 100) {
   await new Promise(resolve => setTimeout(resolve, 100));
 }
 
-const startedAt = Date.now();
-for (let chunk = 0; chunk * FRAME_BYTES < audio.length; chunk++) {
-  const frame = audio.subarray(chunk * FRAME_BYTES, (chunk + 1) * FRAME_BYTES);
-  send({
-    event: 'media',
-    sequenceNumber: String(chunk + 2),
-    streamSid,
-    media: { track: 'inbound', chunk: String(chunk + 1), timestamp: String(chunk * 20), payload: frame.toString('base64') }
-  });
-  const due = startedAt + (chunk + 1) * 20;
-  await new Promise(resolve => setTimeout(resolve, Math.max(0, due - Date.now())));
+// Send caller audio in real time, 20 ms per frame, as a phone line does.
+let frameNumber = 0;
+async function streamAudio(bytes) {
+  recording.push({ at: nowSample(), bytes });
+  const startedAt = Date.now();
+  for (let offset = 0; offset < bytes.length; offset += FRAME_BYTES) {
+    frameNumber += 1;
+    send({
+      event: 'media',
+      sequenceNumber: String(frameNumber + 1),
+      streamSid,
+      media: {
+        track: 'inbound',
+        chunk: String(frameNumber),
+        timestamp: String((frameNumber - 1) * 20),
+        payload: bytes.subarray(offset, offset + FRAME_BYTES).toString('base64')
+      }
+    });
+    const due = startedAt + (offset / FRAME_BYTES + 1) * 20;
+    await new Promise(resolve => setTimeout(resolve, Math.max(0, due - Date.now())));
+  }
+}
+
+// Take turns like a person: say a sentence, then keep the line open (sending silence)
+// until the agent's reply has finished playing, up to 10 s.
+for (const segment of segments) {
+  const marksBefore = marksHeard;
+  await streamAudio(Buffer.concat([segment, silence(PAUSE_SECONDS)]));
+  for (let waited = 0; waited < 10000 && marksHeard === marksBefore; waited += 200) {
+    await streamAudio(silence(0.2));
+  }
 }
 
 // Stay on the line until the agent has been quiet for 6 s after we stopped talking (up to 30 s),
 // which covers one AI decision plus speech synthesis, so its last reply is heard.
 const callerDoneAt = Date.now();
 const quietFor = () => Date.now() - Math.max(lastAgentMessageAt, callerDoneAt);
-for (let waited = 0; waited < 30000 && (quietFor() < 6000 || Date.now() < playbackEndsAt); waited += 250) {
+for (let waited = 0; waited < 30000 && (quietFor() < 6000 || nowSample() < agentPlaysUntil); waited += 250) {
   await new Promise(resolve => setTimeout(resolve, 250));
 }
 send({ event: 'stop', streamSid, stop: { callSid, accountSid: 'ACfake' } });
 ws.close();
 
-if (agentAudio.length > 0) {
-  const data = Buffer.concat(agentAudio);
-  const header = Buffer.alloc(44);
-  header.write('RIFF', 0); header.writeUInt32LE(36 + data.length, 4); header.write('WAVE', 8);
-  header.write('fmt ', 12); header.writeUInt32LE(16, 16); header.writeUInt16LE(7, 20); // 7 = mu-law
-  header.writeUInt16LE(1, 22); header.writeUInt32LE(SAMPLE_RATE, 24); header.writeUInt32LE(SAMPLE_RATE, 28);
-  header.writeUInt16LE(1, 32); header.writeUInt16LE(8, 34);
-  header.write('data', 36); header.writeUInt32LE(data.length, 40);
-  const wavPath = path.join(os.tmpdir(), `${callSid}-agent.wav`);
-  fs.writeFileSync(wavPath, Buffer.concat([header, data]));
-  console.log(`Agent audio: ${(data.length / SAMPLE_RATE).toFixed(1)}s saved. Listen with: afplay ${wavPath}`);
-} else {
-  console.log('The agent sent no audio. Check the server log for "Agent speech failed".');
+// Decode both sides from mu-law, mix them, and save a 16-bit WAV of the whole call.
+const ulawToLinear = byte => {
+  const u = ~byte & 0xff;
+  const magnitude = ((((u & 0x0f) << 3) + 0x84) << ((u >> 4) & 0x07)) - 0x84;
+  return u & 0x80 ? -magnitude : magnitude;
+};
+const totalSamples = Math.max(...recording.map(({ at, bytes }) => at + bytes.length));
+const mixed = new Int32Array(totalSamples);
+for (const { at, bytes } of recording) {
+  for (let i = 0; i < bytes.length; i++) mixed[at + i] += ulawToLinear(bytes[i]);
 }
+const pcm = Buffer.alloc(totalSamples * 2);
+mixed.forEach((sample, i) => pcm.writeInt16LE(Math.max(-32768, Math.min(32767, sample)), i * 2));
+const header = Buffer.alloc(44);
+header.write('RIFF', 0); header.writeUInt32LE(36 + pcm.length, 4); header.write('WAVE', 8);
+header.write('fmt ', 12); header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20); // 1 = PCM
+header.writeUInt16LE(1, 22); header.writeUInt32LE(SAMPLE_RATE, 24); header.writeUInt32LE(SAMPLE_RATE * 2, 28);
+header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34);
+header.write('data', 36); header.writeUInt32LE(pcm.length, 40);
+const wavPath = path.join(os.tmpdir(), `${callSid}.wav`);
+fs.writeFileSync(wavPath, Buffer.concat([header, pcm]));
+const agentSpoke = recording.length > 1;
+console.log(`Call recording (both sides): ${(totalSamples / SAMPLE_RATE).toFixed(1)}s. Listen with: afplay ${wavPath}`);
+if (!agentSpoke) console.log('The agent sent no audio. Check the server log for "Agent speech failed".');
 
 // 3. Report what was captured, once every turn has its AI decision.
 if (!process.env.DATABASE_URL) {
