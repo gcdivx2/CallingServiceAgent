@@ -61,9 +61,11 @@ const GREETING = "Hi, thanks for calling. I'm an automated assistant. How can I 
 // Only says what the system actually does today: owner alerts are not built yet (Slice 1 step 7).
 const EMERGENCY_MESSAGE = 'This sounds like it could be an emergency. If anyone is in danger, or you smell gas, '
   + 'please leave the building now and call 911. I have marked this call as urgent.';
+// Pre-synthesized, so it still plays when synthesizing a new line fails. Asking again re-runs the turn.
+const SPEECH_FAILED_MESSAGE = "Sorry, I'm having a little trouble on my end. Could you say that once more?";
 const HUMAN_REQUEST_MESSAGE = "I've noted that you'd like to speak with a person. Can I get your name and the best number to reach you?";
 // Synthesize the fixed lines at startup so callers don't wait for them.
-for (const line of [GREETING, EMERGENCY_MESSAGE, HUMAN_REQUEST_MESSAGE, ...FIXED_QUESTIONS]) {
+for (const line of [GREETING, EMERGENCY_MESSAGE, HUMAN_REQUEST_MESSAGE, SPEECH_FAILED_MESSAGE, ...FIXED_QUESTIONS]) {
   tts(line).catch(error => console.error('Failed to pre-synthesize agent line', error));
 }
 
@@ -110,32 +112,50 @@ wss.on('connection', (twilioSocket: WebSocket) => {
     metrics.interruptions += 1;
     console.log('Caller talked over the agent; stopped playback');
   }
-  // Resolves with the time the audio was handed to Twilio, or undefined if nothing was sent.
-  function speak(text: string): Promise<number | undefined> {
+  const sendAudio = (frame: Buffer) => twilioSocket.send(JSON.stringify({
+    event: 'media',
+    streamSid,
+    media: { payload: frame.toString('base64') }
+  }));
+
+  // Resolves with the time the first audio was handed to Twilio, or undefined if nothing was sent.
+  // Audio is sent as Deepgram streams it; a mark after the last frame tells us when the caller has heard it all.
+  function speak(text: string, isFallback = false): Promise<number | undefined> {
     if (!text.trim()) return Promise.resolve(undefined);
     const spoken = speechQueue.then(async () => {
       if (!streamSid || twilioSocket.readyState !== twilioSocket.OPEN) return undefined;
+      const startedAt = Date.now();
+      utteranceCount += 1;
+      const markName = `utterance-${utteranceCount}`;
+      let firstAudioAt: number | undefined;
+      let pending = Buffer.alloc(0);
+      // Barge-in (stopSpeaking clears the mark) or a hang-up stops the rest of the stream from being sent.
+      const stillSpeaking = () => unheardMarks.has(markName) && twilioSocket.readyState === twilioSocket.OPEN;
       try {
-        const startedAt = Date.now();
         if (!tts.isCached(text)) metrics.ttsCharacters += text.length;
-        const audio = await tts(text);
-        metrics.textToSpeechMs.push(Date.now() - startedAt);
+        const audio = await tts(text, chunk => {
+          if (firstAudioAt === undefined) {
+            firstAudioAt = Date.now();
+            unheardMarks.add(markName);
+            metrics.textToSpeechMs.push(firstAudioAt - startedAt);
+          }
+          if (!stillSpeaking()) return;
+          pending = Buffer.concat([pending, chunk]);
+          const whole = pending.length - (pending.length % 160); // Twilio plays 20 ms frames of 160 bytes
+          for (let offset = 0; offset < whole; offset += 160) sendAudio(pending.subarray(offset, offset + 160));
+          pending = pending.subarray(whole);
+        });
+        if (firstAudioAt === undefined || !stillSpeaking()) return firstAudioAt;
+        if (pending.length) sendAudio(pending);
         metrics.agentSpeakingSeconds += audio.length / 8000;
-        for (let offset = 0; offset < audio.length; offset += 160) {
-          twilioSocket.send(JSON.stringify({
-            event: 'media',
-            streamSid,
-            media: { payload: audio.subarray(offset, offset + 160).toString('base64') }
-          }));
-        }
-        utteranceCount += 1;
-        const markName = `utterance-${utteranceCount}`;
-        unheardMarks.add(markName);
         twilioSocket.send(JSON.stringify({ event: 'mark', streamSid, mark: { name: markName } }));
-        console.log(`Agent says (TTS ${Date.now() - startedAt} ms): ${text}`);
-        return Date.now();
+        console.log(`Agent says (first audio ${firstAudioAt - startedAt} ms, all ${Date.now() - startedAt} ms): ${text}`);
+        return firstAudioAt;
       } catch (error) {
         console.error('Agent speech failed', error);
+        unheardMarks.delete(markName); // its mark will never be sent
+        // Queued behind this one, not awaited: awaiting the queue from inside it would wait forever.
+        if (!isFallback) void speak(SPEECH_FAILED_MESSAGE, true);
         return undefined;
       }
     });
