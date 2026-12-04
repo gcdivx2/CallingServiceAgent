@@ -4,6 +4,11 @@ function required(name: string): string {
   return value;
 }
 
+// Without the auth token nothing proves a request came from Twilio, so production refuses to start.
+if (process.env.NODE_ENV === 'production' && !process.env.TWILIO_AUTH_TOKEN) {
+  throw new Error('TWILIO_AUTH_TOKEN is required in production to verify Twilio requests');
+}
+
 if (process.env.MAKE_WEBHOOK_URL && !process.env.MAKE_WEBHOOK_SECRET) {
   throw new Error('MAKE_WEBHOOK_SECRET is required when MAKE_WEBHOOK_URL is set');
 }
@@ -13,7 +18,7 @@ export const config = {
   publicBaseUrl: required('PUBLIC_BASE_URL'),
   deepgramApiKey: required('DEEPGRAM_API_KEY'),
   openaiApiKey: required('OPENAI_API_KEY'),
-  openaiModel: process.env.OPENAI_MODEL ?? 'gpt-4o-mini',
+  openaiModel: process.env.OPENAI_MODEL ?? 'gpt-5.4-mini',
   // Optional: without a Make webhook, turns are still captured in PostgreSQL.
   makeWebhookUrl: process.env.MAKE_WEBHOOK_URL,
   makeWebhookSecret: process.env.MAKE_WEBHOOK_SECRET,

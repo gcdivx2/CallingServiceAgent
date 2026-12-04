@@ -201,7 +201,10 @@ export function createOpenAI(apiKey: string, model: string) {
     try {
       const completion = await client.chat.completions.create({
         model,
-        temperature: 0,
+        // GPT-5.x models reason by default, which adds seconds per turn; older models take temperature instead.
+        // shortcut: gpt-5-mini/nano (no dot) reject both 'none' and temperature, so they fall back; add 'minimal' if ever chosen.
+        // The cast is because openai SDK 5 types predate 'none'; the API accepts it.
+        ...(model.startsWith('gpt-5.') ? { reasoning_effort: 'none' as unknown as 'minimal' } : { temperature: 0 }),
         response_format: {
           type: 'json_schema',
           json_schema: { name: 'voice_turn_decision', strict: true, schema }

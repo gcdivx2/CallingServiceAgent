@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
+import twilio from 'twilio';
 import WebSocket from 'ws';
 
 const SAMPLE_RATE = 8000;
@@ -61,11 +62,20 @@ const speechSeconds = segments.reduce((total, segment) => total + segment.length
 console.log(`Call ${callSid}: ${segments.length} segment(s), ${speechSeconds.toFixed(1)}s of caller speech`);
 
 // 1. The inbound webhook Twilio calls first.
-const inbound = await fetch(`${baseUrl}/voice/inbound`, {
-  method: 'POST',
-  body: new URLSearchParams({ CallSid: callSid, From: '+15555550100', To: '+15555550199' })
-});
-if (!inbound.ok) throw new Error(`/voice/inbound returned ${inbound.status}`);
+// Signed like Twilio when TWILIO_AUTH_TOKEN is set: over the public URL the server expects.
+const inboundParams = { CallSid: callSid, From: '+15555550100', To: '+15555550199' };
+const headers = {};
+if (process.env.TWILIO_AUTH_TOKEN) {
+  const signedUrl = `${process.env.PUBLIC_BASE_URL ?? baseUrl}/voice/inbound`;
+  headers['X-Twilio-Signature'] = twilio.getExpectedTwilioSignature(process.env.TWILIO_AUTH_TOKEN, signedUrl, inboundParams);
+}
+const inbound = await fetch(`${baseUrl}/voice/inbound`, { method: 'POST', headers, body: new URLSearchParams(inboundParams) });
+if (!inbound.ok) throw new Error(`/voice/inbound returned ${inbound.status}: ${await inbound.text()}`);
+// Pass back the stream parameters the server put in its TwiML, as Twilio does.
+const twiml = await inbound.text();
+const streamParameters = Object.fromEntries(
+  [...twiml.matchAll(/<Parameter name="([^"]+)" value="([^"]*)"\/>/g)].map(([, name, value]) => [name, value])
+);
 
 // 2. The Media Stream, paced in real time so Deepgram's turn detection behaves as on a call.
 const ws = new WebSocket(`${baseUrl.replace(/^http/, 'ws')}/media-stream`);
@@ -126,7 +136,7 @@ send({
     callSid,
     accountSid: 'ACfake',
     tracks: ['inbound'],
-    customParameters: { callSid },
+    customParameters: streamParameters,
     mediaFormat: { encoding: 'audio/x-mulaw', sampleRate: SAMPLE_RATE, channels: 1 }
   }
 });
@@ -239,6 +249,13 @@ const state = (await db.query(`
   SELECT cs.state, cs.facts, cs.missing_fields, c.status
   FROM conversation_states cs JOIN calls c ON c.id = cs.call_id
   WHERE c.twilio_call_sid = $1`, [callSid])).rows[0];
+// The server saves call metrics once the call ends and any last reply has gone out.
+let callMetrics;
+for (let waited = 0; waited < 10000 && !callMetrics; waited += 500) {
+  callMetrics = (await db.query(`
+    SELECT m.* FROM call_metrics m JOIN calls c ON c.id = m.call_id WHERE c.twilio_call_sid = $1`, [callSid])).rows[0];
+  if (!callMetrics) await new Promise(resolve => setTimeout(resolve, 500));
+}
 await db.end();
 
 if (rows.length === 0) console.log('No turns captured. Check the server log for Deepgram errors.');
@@ -246,6 +263,13 @@ for (const row of rows) {
   console.log(`\nTurn ${row.sequence}: "${row.text}"`);
   console.log(`  urgency ${row.urgency ?? '(no decision yet)'}, ${row.latency_ms ?? '?'} ms, ${row.prompt_version ?? ''}`);
   console.log(`  AI would ask: ${row.next_question ?? ''}`);
+}
+if (callMetrics) {
+  const m = callMetrics;
+  console.log(`\nTiming per turn (average): speech-to-text ${m.deepgram_latency_ms} ms, AI ${m.openai_latency_ms} ms, speech ${m.tts_latency_ms} ms`);
+  console.log(`Reply after caller stopped talking: average ${m.response_latency_ms} ms, slowest ${m.max_response_latency_ms} ms (goal: under 2500)`);
+  console.log(`Usage: ${m.duration_seconds}s call, ${m.turn_count} turns, ${m.openai_input_tokens}/${m.openai_output_tokens} AI tokens in/out, ${m.tts_characters} new speech characters, ${m.interruption_count} interruptions`);
+  console.log(`Estimated cost: USD ${Number(m.cost_estimate_usd).toFixed(4)} (assumed list prices)`);
 }
 if (state) {
   console.log(`\nCall status: ${state.status}, conversation state: ${state.state}`);

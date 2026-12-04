@@ -9,6 +9,8 @@ import { postToMake } from './services/make.js';
 import { TranscriptBuffer } from './services/transcript-buffer.js';
 import { detectHazard } from './services/hazard-check.js';
 import { createTts } from './services/tts.js';
+import { isValidStreamToken } from './services/twilio-auth.js';
+import { createCallMetrics, saveCallMetrics, summarizeCallMetrics } from './services/call-metrics.js';
 import { createDatabasePool } from './services/database.js';
 import {
   upsertCapturedCall,
@@ -19,6 +21,10 @@ import {
 import type { VoiceEvent } from './types/events.js';
 import { ConversationStateManager, getRemainingFields, nextQuestion, FIXED_QUESTIONS, type ConversationFacts, type PersistedConversationState } from './services/conversation-state-machine.js';
 import type { TurnContext } from './services/openai.js';
+
+if (!config.twilioAuthToken) {
+  console.warn('TWILIO_AUTH_TOKEN is not set: Twilio requests are NOT verified. Use this only for local development.');
+}
 
 const app = express();
 const database = createDatabasePool(config.databaseUrl);
@@ -55,9 +61,11 @@ const GREETING = "Hi, thanks for calling. I'm an automated assistant. How can I 
 // Only says what the system actually does today: owner alerts are not built yet (Slice 1 step 7).
 const EMERGENCY_MESSAGE = 'This sounds like it could be an emergency. If anyone is in danger, or you smell gas, '
   + 'please leave the building now and call 911. I have marked this call as urgent.';
+// Pre-synthesized, so it still plays when synthesizing a new line fails. Asking again re-runs the turn.
+const SPEECH_FAILED_MESSAGE = "Sorry, I'm having a little trouble on my end. Could you say that once more?";
 const HUMAN_REQUEST_MESSAGE = "I've noted that you'd like to speak with a person. Can I get your name and the best number to reach you?";
 // Synthesize the fixed lines at startup so callers don't wait for them.
-for (const line of [GREETING, EMERGENCY_MESSAGE, HUMAN_REQUEST_MESSAGE, ...FIXED_QUESTIONS]) {
+for (const line of [GREETING, EMERGENCY_MESSAGE, HUMAN_REQUEST_MESSAGE, SPEECH_FAILED_MESSAGE, ...FIXED_QUESTIONS]) {
   tts(line).catch(error => console.error('Failed to pre-synthesize agent line', error));
 }
 
@@ -79,9 +87,19 @@ wss.on('connection', (twilioSocket: WebSocket) => {
   const dg = createDeepgram(config.deepgramApiKey);
   const conversationStateManager = database ? new ConversationStateManager(database) : undefined;
 
+  // A real Twilio stream sends its start message right away; drop sockets that don't.
+  const startDeadline = setTimeout(() => {
+    if (callSid) return;
+    console.warn('Closed a media stream that sent no valid start message');
+    dg.finish();
+    twilioSocket.close(1008, 'No start message');
+  }, 5000);
+
   // Agent speech goes back to Twilio in order. Each utterance ends with a mark that Twilio
   // echoes back once the caller has heard it.
-  let speechQueue = Promise.resolve();
+  let speechQueue: Promise<unknown> = Promise.resolve();
+  const metrics = createCallMetrics();
+  let audioStartedAt = 0; // when the first caller audio frame arrived; Deepgram timestamps count from here
   let utteranceCount = 0;
   // Marks sent but not yet echoed by Twilio: while any remain, the caller is still hearing the agent.
   const unheardMarks = new Set<string>();
@@ -91,37 +109,64 @@ wss.on('connection', (twilioSocket: WebSocket) => {
     if (unheardMarks.size === 0 || !streamSid || twilioSocket.readyState !== twilioSocket.OPEN) return;
     twilioSocket.send(JSON.stringify({ event: 'clear', streamSid }));
     unheardMarks.clear();
+    metrics.interruptions += 1;
     console.log('Caller talked over the agent; stopped playback');
   }
-  function speak(text: string) {
-    if (!text.trim()) return;
-    speechQueue = speechQueue.then(async () => {
-      if (!streamSid || twilioSocket.readyState !== twilioSocket.OPEN) return;
+  const sendAudio = (frame: Buffer) => twilioSocket.send(JSON.stringify({
+    event: 'media',
+    streamSid,
+    media: { payload: frame.toString('base64') }
+  }));
+
+  // Resolves with the time the first audio was handed to Twilio, or undefined if nothing was sent.
+  // Audio is sent as Deepgram streams it; a mark after the last frame tells us when the caller has heard it all.
+  function speak(text: string, isFallback = false): Promise<number | undefined> {
+    if (!text.trim()) return Promise.resolve(undefined);
+    const spoken = speechQueue.then(async () => {
+      if (!streamSid || twilioSocket.readyState !== twilioSocket.OPEN) return undefined;
+      const startedAt = Date.now();
+      utteranceCount += 1;
+      const markName = `utterance-${utteranceCount}`;
+      let firstAudioAt: number | undefined;
+      let pending = Buffer.alloc(0);
+      // Barge-in (stopSpeaking clears the mark) or a hang-up stops the rest of the stream from being sent.
+      const stillSpeaking = () => unheardMarks.has(markName) && twilioSocket.readyState === twilioSocket.OPEN;
       try {
-        const startedAt = Date.now();
-        const audio = await tts(text);
-        for (let offset = 0; offset < audio.length; offset += 160) {
-          twilioSocket.send(JSON.stringify({
-            event: 'media',
-            streamSid,
-            media: { payload: audio.subarray(offset, offset + 160).toString('base64') }
-          }));
-        }
-        utteranceCount += 1;
-        const markName = `utterance-${utteranceCount}`;
-        unheardMarks.add(markName);
+        if (!tts.isCached(text)) metrics.ttsCharacters += text.length;
+        const audio = await tts(text, chunk => {
+          if (firstAudioAt === undefined) {
+            firstAudioAt = Date.now();
+            unheardMarks.add(markName);
+            metrics.textToSpeechMs.push(firstAudioAt - startedAt);
+          }
+          if (!stillSpeaking()) return;
+          pending = Buffer.concat([pending, chunk]);
+          const whole = pending.length - (pending.length % 160); // Twilio plays 20 ms frames of 160 bytes
+          for (let offset = 0; offset < whole; offset += 160) sendAudio(pending.subarray(offset, offset + 160));
+          pending = pending.subarray(whole);
+        });
+        if (firstAudioAt === undefined || !stillSpeaking()) return firstAudioAt;
+        if (pending.length) sendAudio(pending);
+        metrics.agentSpeakingSeconds += audio.length / 8000;
         twilioSocket.send(JSON.stringify({ event: 'mark', streamSid, mark: { name: markName } }));
-        console.log(`Agent says (TTS ${Date.now() - startedAt} ms): ${text}`);
+        console.log(`Agent says (first audio ${firstAudioAt - startedAt} ms, all ${Date.now() - startedAt} ms): ${text}`);
+        return firstAudioAt;
       } catch (error) {
         console.error('Agent speech failed', error);
+        unheardMarks.delete(markName); // its mark will never be sent
+        // Queued behind this one, not awaited: awaiting the queue from inside it would wait forever.
+        if (!isFallback) void speak(SPEECH_FAILED_MESSAGE, true);
+        return undefined;
       }
     });
+    speechQueue = spoken;
+    return spoken;
   }
 
   // Turns run one at a time per call, so a slow OpenAI reply can't let an older turn overwrite a newer one.
   let turnQueue = Promise.resolve();
 
-  async function handleTurn(finalText: string, confidence?: number) {
+  async function handleTurn(finalText: string, confidence: number | undefined, callerStoppedAt: number) {
     try {
       turnSequence += 1;
       if (database && callSid) {
@@ -145,6 +190,9 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       }
 
       const extraction = await extract(finalText, context);
+      metrics.openaiMs.push(extraction.latencyMs);
+      metrics.openaiInputTokens += extraction.inputTokens ?? 0;
+      metrics.openaiOutputTokens += extraction.outputTokens ?? 0;
       let updated: PersistedConversationState | undefined;
 
       if (database && callSid) {
@@ -203,10 +251,21 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       // caller to repeat when it couldn't understand them, or when there is no database.
       const justEscalated = updated?.state === 'escalated' && context?.state !== 'escalated';
       const misunderstood = /-(fallback|error)$/.test(extraction.promptVersion);
-      if (hazard && (justEscalated || !updated)) speak(EMERGENCY_MESSAGE);
-      else if (justEscalated) speak(HUMAN_REQUEST_MESSAGE);
-      else if (!updated || misunderstood) speak(extraction.payload.nextQuestion);
-      else if (!(updated.state === 'completed' && context?.state === 'completed')) speak(nextQuestion(updated.state, updated.facts));
+      let reply: string | undefined;
+      if (hazard && (justEscalated || !updated)) reply = EMERGENCY_MESSAGE;
+      else if (justEscalated) reply = HUMAN_REQUEST_MESSAGE;
+      else if (!updated || misunderstood) reply = extraction.payload.nextQuestion;
+      else if (!(updated.state === 'completed' && context?.state === 'completed')) reply = nextQuestion(updated.state, updated.facts);
+      if (reply) {
+        // Response time is what the caller feels: from when they stopped talking to when the reply goes out.
+        const turn = turnSequence;
+        void speak(reply).then(sentAt => {
+          if (!sentAt) return;
+          metrics.responseMs.push(sentAt - callerStoppedAt);
+          const stt = metrics.speechToTextMs.at(-1);
+          console.log(`Turn ${turn} timing: speech-to-text ${Math.round(stt ?? 0)} ms, AI ${extraction.latencyMs} ms, reply sent ${Math.round(sentAt - callerStoppedAt)} ms after the caller stopped`);
+        });
+      }
 
       const event: VoiceEvent = {
         eventId: randomUUID(),
@@ -242,6 +301,8 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       channel?: { alternatives?: Array<{ transcript?: string; confidence?: number }> };
       is_final?: boolean;
       speech_final?: boolean;
+      start?: number;
+      duration?: number;
     };
     const alternative = payload.channel?.alternatives?.[0];
     const transcript = alternative?.transcript?.trim();
@@ -254,10 +315,28 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       const finalText = buffer.take();
       if (!finalText) return;
       const confidence = alternative?.confidence;
-      turnQueue = turnQueue.then(() => handleTurn(finalText, confidence));
+      // Deepgram reports where the words sit in the audio stream; the caller stopped talking at start + duration.
+      const callerStoppedAt = audioStartedAt + ((payload.start ?? 0) + (payload.duration ?? 0)) * 1000;
+      metrics.speechToTextMs.push(Date.now() - callerStoppedAt);
+      metrics.callerSpeakingSeconds += payload.duration ?? 0;
+      if (confidence !== undefined) metrics.confidences.push(confidence);
+      turnQueue = turnQueue.then(() => handleTurn(finalText, confidence, callerStoppedAt));
     }
   });
   dg.on('error', (error: unknown) => console.error('Deepgram error', error));
+
+  // Save one metrics row per call, after any turn still in progress has replied.
+  let metricsSaved = false;
+  function saveMetricsOnce() {
+    if (metricsSaved || !callSid) return;
+    metricsSaved = true;
+    const endedAt = Date.now();
+    void Promise.all([turnQueue, speechQueue]).then(async () => {
+      const summary = summarizeCallMetrics(metrics, endedAt);
+      console.log(`Call ${callSid} metrics: ${JSON.stringify(summary)}`);
+      if (database) await saveCallMetrics(database, callSid, summary);
+    }).catch(error => console.error('Failed to save call metrics', error));
+  }
 
   twilioSocket.on('message', (raw: RawData) => {
     let message: {
@@ -274,8 +353,18 @@ wss.on('connection', (twilioSocket: WebSocket) => {
     }
 
     if (message.event === 'start') {
+      const startCallSid = message.start?.callSid ?? message.start?.customParameters?.callSid ?? '';
+      if (config.twilioAuthToken && !isValidStreamToken(
+        config.twilioAuthToken, startCallSid, message.start?.customParameters?.token
+      )) {
+        console.warn('Rejected a media stream with a missing or invalid stream token');
+        dg.finish();
+        twilioSocket.close(1008, 'Unauthorized');
+        return;
+      }
+      clearTimeout(startDeadline);
       streamSid = message.streamSid ?? '';
-      callSid = message.start?.callSid ?? message.start?.customParameters?.callSid ?? '';
+      callSid = startCallSid;
       speak(GREETING);
       if (database && callSid) {
         void upsertCapturedCall(database, {
@@ -286,8 +375,9 @@ wss.on('connection', (twilioSocket: WebSocket) => {
           await conversationStateManager?.initialize(callSid, 'voice-agent-v1', config.openaiModel);
         }).catch(error => console.error('Failed to initialize captured call state', error));
       }
-    } else if (message.event === 'media' && message.media?.payload) {
+    } else if (message.event === 'media' && callSid && message.media?.payload) {
       const audio = Buffer.from(message.media.payload, 'base64');
+      if (!audioStartedAt) audioStartedAt = Date.now();
       const chunk = audio.buffer.slice(audio.byteOffset, audio.byteOffset + audio.byteLength) as ArrayBuffer;
       if (deepgramOpen) dg.send(chunk);
       else if (earlyAudio.length < 500) earlyAudio.push(chunk);
@@ -296,6 +386,7 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       console.log(`Caller heard ${message.mark?.name ?? 'an utterance'}`);
     } else if (message.event === 'stop') {
       dg.finish();
+      saveMetricsOnce();
       if (database && callSid) {
         void completeCapturedCall(database, callSid)
           .catch(error => console.error('Failed to complete captured call', error));
@@ -304,7 +395,9 @@ wss.on('connection', (twilioSocket: WebSocket) => {
   });
 
   twilioSocket.on('close', () => {
+    clearTimeout(startDeadline);
     dg.finish();
+    saveMetricsOnce();
     if (database && callSid) {
       void completeCapturedCall(database, callSid)
         .catch(error => console.error('Failed to complete captured call', error));

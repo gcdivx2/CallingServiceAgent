@@ -10,20 +10,20 @@ Tracks progress against the slice plan in `design/project-design.md` section 8.
 
 ## Slice 1 progress
 
-- [ ] (partial) 1. Setup: local PostgreSQL 18 and Node 26 done, server starts; still to do: Twilio number, tunnel, Twilio signature validation, Twilio fallback URL, A2P 10DLC registration submitted
+- [ ] (partial) 1. Setup: local PostgreSQL 18 and Node 26 done, server starts; Twilio signature validation done (webhook signature plus a per-call media stream token, required when `NODE_ENV=production`); still to do: Twilio number, tunnel, Twilio fallback URL, A2P 10DLC registration submitted
 - [x] 2. Stream connects: call row on start, stop and close handled
 - [x] 3. Hearing: Deepgram Nova-2 streaming, final transcripts stored as turns (endpointing not yet tuned)
-- [ ] (partial) 4. Speaking: done: Deepgram Aura greeting, questions and emergency message over the WebSocket, mark events, pre-synthesized fixed lines, barge-in (Twilio `clear` when the caller talks over the agent). Not yet: streaming TTS, TTS failure fallback
+- [x] 4. Speaking: Deepgram Aura greeting, questions and emergency message over the WebSocket, mark events, pre-synthesized fixed lines, barge-in (Twilio `clear` when the caller talks over the agent, also mid-stream), streaming TTS (audio is sent as Deepgram produces it), and a pre-synthesized "say that once more" line when synthesizing a reply fails.
 - [x] 5. One AI turn: structured decision extracts facts; the state machine picks the next question
 - [ ] (partial) 6. Fact capture: facts persisted per turn; no end-of-call summary yet
 - [ ] 7. Owner notification: outbox worker sends the summary (currently posts each turn to Make instead)
 - [ ] (partial) 8. Escalation basics: keyword hazard check escalates from any state (done); transfer to a person not started
-- [ ] (partial) 9. Metrics: OpenAI latency and tokens recorded; no STT/TTS latency or per-call cost
+- [x] 9. Metrics: per-turn timing (speech-to-text, AI, speech, reply time after the caller stops) is logged, and one `call_metrics` row per call stores averages, the slowest reply, AI tokens, new speech characters, interruptions and an estimated cost (assumed list prices in `src/services/call-metrics.ts`, to be checked)
 
 ## Known issues to fix before test calls
 
 1. The Make event (now optional) sends empty `from` and `to` (the database row does have them from the inbound webhook).
-2. Response time per turn is now mostly the OpenAI decision (about 1.5-2.9 s): the agent's lines are fixed and pre-synthesized, except the confirmation read-back (about 1.5-1.8 s of speech). Next lever: a faster model or speaking a short acknowledgement while the AI decides.
+2. Replies go out about 1.0-1.2 s after the caller stops with `gpt-5.4-mini` (was 1.8-2.9 s with `gpt-4o-mini`); speech-to-text adds about 0.1-0.2 s and the AI decision about 0.8-1.0 s. The confirmation read-back, which is not pre-synthesized, used to take 3.1 s because its speech took 1.9-2.1 s to make; with streaming TTS its first audio goes out after about 0.16 s, so it now goes out in 1.2 s too. Model benchmark on 2026-12-04, five extraction cases twice each: `gpt-5.4-mini` median 0.8 s, 10/10 correct; `gpt-5.4-nano` 1.6 s; `gpt-5.6-luna` 1.6 s; `gpt-4o-mini` 1.7 s; `gpt-5-nano` 1.2 s but 8/10 correct; `gpt-4.1-nano` is retired. A four-turn fake call now costs about 1.5 cents (was 1.3 cents), using list prices checked the same day.
 3. Deepgram sometimes transcribes a short, low-confidence word from silence ("I", confidence 0.33, in a fake call), which becomes a phantom turn. Barge-in reacts to any interim words, so line noise could also cut the agent off. Check both on real calls before picking a confidence cutoff.
 4. A leading "I" was dropped once ("Smell gas in the basement") even with the greeting first; watch for it in real calls.
 5. The `assess_urgency` step never asks anything: OpenAI must return an urgency every turn (default `normal`), so urgency is always filled from the first turn.
@@ -66,7 +66,7 @@ Fixed 2026-12-04 (from the review of ai-playground PR #4): model state suggestio
 PUBLIC_BASE_URL=
 DEEPGRAM_API_KEY=
 OPENAI_API_KEY=
-OPENAI_MODEL=gpt-4o-mini
+OPENAI_MODEL=gpt-5.4-mini
 MAKE_WEBHOOK_URL=
 MAKE_WEBHOOK_SECRET=
 TWILIO_AUTH_TOKEN=
