@@ -81,8 +81,8 @@ wss.on('connection', (twilioSocket: WebSocket) => {
   let callSid = '';
   let streamSid = '';
   let turnSequence = 0;
-  const from = '';
-  const to = '';
+  let from = '';
+  let to = '';
   const buffer = new TranscriptBuffer();
   const dg = createDeepgram(config.deepgramApiKey);
   const conversationStateManager = database ? new ConversationStateManager(database) : undefined;
@@ -365,6 +365,8 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       clearTimeout(startDeadline);
       streamSid = message.streamSid ?? '';
       callSid = startCallSid;
+      from = message.start?.customParameters?.from ?? '';
+      to = message.start?.customParameters?.to ?? '';
       speak(GREETING);
       if (database && callSid) {
         void upsertCapturedCall(database, {

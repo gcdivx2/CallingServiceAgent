@@ -22,11 +22,12 @@ Tracks progress against the slice plan in `design/project-design.md` section 8.
 
 ## Known issues to fix before test calls
 
-1. The Make event (now optional) sends empty `from` and `to` (the database row does have them from the inbound webhook).
-2. Replies go out about 1.0-1.2 s after the caller stops with `gpt-5.4-mini` (was 1.8-2.9 s with `gpt-4o-mini`); speech-to-text adds about 0.1-0.2 s and the AI decision about 0.8-1.0 s. The confirmation read-back, which is not pre-synthesized, used to take 3.1 s because its speech took 1.9-2.1 s to make; with streaming TTS its first audio goes out after about 0.16 s, so it now goes out in 1.2 s too. Model benchmark on 2026-12-04, five extraction cases twice each: `gpt-5.4-mini` median 0.8 s, 10/10 correct; `gpt-5.4-nano` 1.6 s; `gpt-5.6-luna` 1.6 s; `gpt-4o-mini` 1.7 s; `gpt-5-nano` 1.2 s but 8/10 correct; `gpt-4.1-nano` is retired. A four-turn fake call now costs about 1.5 cents (was 1.3 cents), using list prices checked the same day.
-3. Deepgram sometimes transcribes a short, low-confidence word from silence ("I", confidence 0.33, in a fake call), which becomes a phantom turn. Barge-in reacts to any interim words, so line noise could also cut the agent off. Check both on real calls before picking a confidence cutoff.
-4. A leading "I" was dropped once ("Smell gas in the basement") even with the greeting first; watch for it in real calls.
-5. The `assess_urgency` step never asks anything: OpenAI must return an urgency every turn (default `normal`), so urgency is always filled from the first turn.
+1. Replies go out about 1.0-1.2 s after the caller stops with `gpt-5.4-mini` (was 1.8-2.9 s with `gpt-4o-mini`); speech-to-text adds about 0.1-0.2 s and the AI decision about 0.8-1.0 s. The confirmation read-back, which is not pre-synthesized, used to take 3.1 s because its speech took 1.9-2.1 s to make; with streaming TTS its first audio goes out after about 0.16 s, so it now goes out in 1.2 s too. Model benchmark on 2026-12-04, five extraction cases twice each: `gpt-5.4-mini` median 0.8 s, 10/10 correct; `gpt-5.4-nano` 1.6 s; `gpt-5.6-luna` 1.6 s; `gpt-4o-mini` 1.7 s; `gpt-5-nano` 1.2 s but 8/10 correct; `gpt-4.1-nano` is retired. A four-turn fake call now costs about 1.5 cents (was 1.3 cents), using list prices checked the same day.
+2. Deepgram sometimes transcribes a short, low-confidence word from silence ("I", confidence 0.33, in a fake call), which becomes a phantom turn. Barge-in reacts to any interim words, so line noise could also cut the agent off. Check both on real calls before picking a confidence cutoff.
+3. A leading "I" was dropped once ("Smell gas in the basement") even with the greeting first; watch for it in real calls.
+4. The `assess_urgency` step never asks anything: OpenAI must return an urgency every turn (default `normal`), so urgency is always filled from the first turn.
+
+Also fixed 2026-12-04: the Make event now carries the caller's and the business's numbers (`from`, `to`); the inbound webhook passes them to the media stream as stream parameters.
 
 Also fixed 2026-12-04: the state machine now picks the agent's next question (fixed wording, pre-synthesized, so it plays instantly) and the model only extracts facts or asks the caller to repeat; the `confirmed` fact is now passed through, so a full fake call reaches `completed`.
 

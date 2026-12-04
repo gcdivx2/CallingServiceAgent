@@ -40,6 +40,9 @@ export async function inboundVoice(req: Request, res: Response, database?: Pool)
   });
 
   stream.parameter({ name: 'callSid', value: callSid });
+  // The stream's start message doesn't carry the caller's numbers, so pass them along like the call SID.
+  stream.parameter({ name: 'from', value: String(req.body.From ?? '') });
+  stream.parameter({ name: 'to', value: String(req.body.To ?? '') });
   if (config.twilioAuthToken) {
     stream.parameter({ name: 'token', value: streamToken(config.twilioAuthToken, callSid) });
   }
