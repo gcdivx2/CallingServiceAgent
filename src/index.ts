@@ -17,7 +17,7 @@ import {
   completeCapturedCall
 } from './services/conversation-capture.js';
 import type { VoiceEvent } from './types/events.js';
-import { ConversationStateManager, getRemainingFields, type ConversationFacts } from './services/conversation-state-machine.js';
+import { ConversationStateManager, getRemainingFields, nextQuestion, FIXED_QUESTIONS, type ConversationFacts, type PersistedConversationState } from './services/conversation-state-machine.js';
 import type { TurnContext } from './services/openai.js';
 
 const app = express();
@@ -57,7 +57,7 @@ const EMERGENCY_MESSAGE = 'This sounds like it could be an emergency. If anyone 
   + 'please leave the building now and call 911. I have marked this call as urgent.';
 const HUMAN_REQUEST_MESSAGE = "I've noted that you'd like to speak with a person. Can I get your name and the best number to reach you?";
 // Synthesize the fixed lines at startup so callers don't wait for them.
-for (const line of [GREETING, EMERGENCY_MESSAGE, HUMAN_REQUEST_MESSAGE]) {
+for (const line of [GREETING, EMERGENCY_MESSAGE, HUMAN_REQUEST_MESSAGE, ...FIXED_QUESTIONS]) {
   tts(line).catch(error => console.error('Failed to pre-synthesize agent line', error));
 }
 
@@ -133,7 +133,7 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       }
 
       const extraction = await extract(finalText, context);
-      let stateAfter: string | undefined;
+      let updated: PersistedConversationState | undefined;
 
       if (database && callSid) {
         await insertCallDecision(database, {
@@ -169,27 +169,32 @@ wss.on('connection', (twilioSocket: WebSocket) => {
           if (facts.callbackPreference !== null) extractedFacts.callbackPreference = facts.callbackPreference;
           if (facts.appointmentPreference !== null) extractedFacts.appointmentPreference = facts.appointmentPreference;
           if (facts.humanAssistanceRequested) extractedFacts.humanAssistanceRequested = true;
+          if (facts.confirmed !== null) extractedFacts.confirmed = facts.confirmed;
           extractedFacts.urgency = extraction.payload.urgency;
           if (hazard) {
             extractedFacts.hazard = hazard;
             extractedFacts.urgency = 'critical';
           }
 
-          stateAfter = (await conversationStateManager.processTurn(callSid, {
+          updated = await conversationStateManager.processTurn(callSid, {
             suggestedState: hazard ? 'escalated' : extraction.payload.suggestedState,
             extractedFacts,
             nextQuestion: extraction.payload.nextQuestion,
             awaitingField: extraction.payload.missingFields[0]
-          }, extraction.promptVersion, extraction.model, turnSequence)).state;
+          }, extraction.promptVersion, extraction.model, turnSequence);
         } catch (error) {
           console.error('Conversation state update failed', error);
         }
       }
 
-      const justEscalated = stateAfter === 'escalated' && context?.state !== 'escalated';
-      if (hazard && (justEscalated || !conversationStateManager)) speak(EMERGENCY_MESSAGE);
+      // The state machine picks the next question; the model's own question is only used to ask the
+      // caller to repeat when it couldn't understand them, or when there is no database.
+      const justEscalated = updated?.state === 'escalated' && context?.state !== 'escalated';
+      const misunderstood = /-(fallback|error)$/.test(extraction.promptVersion);
+      if (hazard && (justEscalated || !updated)) speak(EMERGENCY_MESSAGE);
       else if (justEscalated) speak(HUMAN_REQUEST_MESSAGE);
-      else speak(extraction.payload.nextQuestion);
+      else if (!updated || misunderstood) speak(extraction.payload.nextQuestion);
+      else if (!(updated.state === 'completed' && context?.state === 'completed')) speak(nextQuestion(updated.state, updated.facts));
 
       const event: VoiceEvent = {
         eventId: randomUUID(),
