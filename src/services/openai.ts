@@ -24,6 +24,7 @@ export type TurnDecision = {
     callbackPreference: string | null;
     appointmentPreference: string | null;
     humanAssistanceRequested: boolean;
+    confirmed: boolean | null;
   };
   missingFields: string[];
   suggestedAction: SuggestedAction;
@@ -67,9 +68,10 @@ const schema = {
         problemDescription: { type: ['string', 'null'] },
         callbackPreference: { type: ['string', 'null'] },
         appointmentPreference: { type: ['string', 'null'] },
-        humanAssistanceRequested: { type: 'boolean' }
+        humanAssistanceRequested: { type: 'boolean' },
+        confirmed: { type: ['boolean', 'null'] }
       },
-      required: ['callerName', 'callerPhone', 'address', 'accessNotes', 'serviceCategory', 'problemDescription', 'callbackPreference', 'appointmentPreference', 'humanAssistanceRequested']
+      required: ['callerName', 'callerPhone', 'address', 'accessNotes', 'serviceCategory', 'problemDescription', 'callbackPreference', 'appointmentPreference', 'humanAssistanceRequested', 'confirmed']
     },
     missingFields: { type: 'array', items: { type: 'string' } },
     suggestedAction: { type: 'string', enum: [...SUGGESTED_ACTIONS] },
@@ -118,6 +120,9 @@ export function validateTurnDecision(value: unknown): TurnDecision {
   if (typeof facts.humanAssistanceRequested !== 'boolean') {
     throw new MalformedTurnDecisionError('invalid extractedFacts.humanAssistanceRequested');
   }
+  if (facts.confirmed !== null && typeof facts.confirmed !== 'boolean') {
+    throw new MalformedTurnDecisionError('invalid extractedFacts.confirmed');
+  }
 
   return {
     intent: decision.intent as TurnIntent,
@@ -132,7 +137,8 @@ export function validateTurnDecision(value: unknown): TurnDecision {
       problemDescription: facts.problemDescription as string | null,
       callbackPreference: facts.callbackPreference as string | null,
       appointmentPreference: facts.appointmentPreference as string | null,
-      humanAssistanceRequested: facts.humanAssistanceRequested
+      humanAssistanceRequested: facts.humanAssistanceRequested,
+      confirmed: facts.confirmed as boolean | null
     },
     missingFields: [...decision.missingFields] as string[],
     suggestedAction: decision.suggestedAction as SuggestedAction,
@@ -156,7 +162,8 @@ export function conservativeTurnFallback(): TurnDecision {
       problemDescription: null,
       callbackPreference: null,
       appointmentPreference: null,
-      humanAssistanceRequested: false
+      humanAssistanceRequested: false,
+      confirmed: null
     },
     missingFields: ['callerIntent'],
     suggestedAction: 'continue_collection',
@@ -166,10 +173,30 @@ export function conservativeTurnFallback(): TurnDecision {
   };
 }
 
+export type TurnContext = {
+  state: string;
+  knownFacts: Record<string, unknown>;
+  stillNeeded: string[];
+};
+
+const SYSTEM_PROMPT = 'Make one conservative structured turn decision from the caller transcript. Never invent facts. '
+  + 'Extract facts from this transcript only. Classify serviceCategory yourself (for example plumbing, HVAC, electrical, roofing) from the problem the caller describes. '
+  + 'When call context is given, nextQuestion must ask for the first item in stillNeeded that this transcript does not answer, '
+  + 'and must never ask again for anything in knownFacts. Ask one short, friendly question in plain words, never using field names. '
+  + 'Set confirmed to true only if the caller explicitly agrees to the proposed next step, false if they decline it, otherwise null.';
+
+export function buildTurnMessages(transcript: string, context?: TurnContext) {
+  return [
+    { role: 'system' as const, content: SYSTEM_PROMPT },
+    ...(context ? [{ role: 'system' as const, content: `Call context: ${JSON.stringify(context)}` }] : []),
+    { role: 'user' as const, content: transcript }
+  ];
+}
+
 export function createOpenAI(apiKey: string, model: string) {
   const client = new OpenAI({ apiKey });
 
-  return async (transcript: string): Promise<TurnDecisionResult> => {
+  return async (transcript: string, context?: TurnContext): Promise<TurnDecisionResult> => {
     const startedAt = Date.now();
     try {
       const completion = await client.chat.completions.create({
@@ -179,10 +206,7 @@ export function createOpenAI(apiKey: string, model: string) {
           type: 'json_schema',
           json_schema: { name: 'voice_turn_decision', strict: true, schema }
         },
-        messages: [
-          { role: 'system', content: 'Make one conservative structured turn decision from the caller transcript. Never invent facts. Ask only a bounded next question.' },
-          { role: 'user', content: transcript }
-        ]
+        messages: buildTurnMessages(transcript, context)
       });
 
       const content = completion.choices[0]?.message?.content;
@@ -199,21 +223,20 @@ export function createOpenAI(apiKey: string, model: string) {
       return {
         payload,
         model: completion.model,
-        promptVersion: 'voice-turn-v1',
+        promptVersion: 'voice-turn-v3',
         latencyMs: Date.now() - startedAt,
         inputTokens: completion.usage?.prompt_tokens,
         outputTokens: completion.usage?.completion_tokens
       };
     } catch (error) {
-      if (error instanceof MalformedTurnDecisionError) {
-        return {
-          payload: conservativeTurnFallback(),
-          model,
-          promptVersion: 'voice-turn-v1-fallback',
-          latencyMs: Date.now() - startedAt
-        };
-      }
-      throw error;
+      // An outage or timeout gets the same conservative clarification as a malformed reply, so the turn is still recorded.
+      if (!(error instanceof MalformedTurnDecisionError)) console.error('OpenAI turn decision failed', error);
+      return {
+        payload: conservativeTurnFallback(),
+        model,
+        promptVersion: error instanceof MalformedTurnDecisionError ? 'voice-turn-v3-fallback' : 'voice-turn-v3-error',
+        latencyMs: Date.now() - startedAt
+      };
     }
   };
 }

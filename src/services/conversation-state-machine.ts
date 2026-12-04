@@ -53,13 +53,6 @@ export class InvalidConversationTransitionError extends Error {
   }
 }
 
-export class IncompleteConversationStateError extends Error {
-  constructor(state: ConversationState, missingFields: string[]) {
-    super(`Cannot leave ${state}; missing required fields: ${missingFields.join(', ')}`);
-    this.name = 'IncompleteConversationStateError';
-  }
-}
-
 const TERMINAL_STATES = new Set<ConversationState>(['completed', 'escalated']);
 
 const ALLOWED_TRANSITIONS: Record<ConversationState, ReadonlySet<ConversationState>> = {
@@ -84,13 +77,16 @@ export function validateConversationTransition(current: ConversationState, next:
   }
 }
 
+const URGENCY_RANK: Record<string, number> = { low: 0, normal: 1, high: 2, critical: 3 };
+
 export function mergeConversationFacts(current: ConversationFacts, incoming?: ConversationFacts): ConversationFacts {
   if (!incoming) return { ...current };
   const merged = { ...current };
   for (const [key, value] of Object.entries(incoming)) {
-    if (value !== null && value !== undefined && value !== '') {
-      merged[key] = value;
-    }
+    if (value === null || value === undefined || value === '') continue;
+    // Urgency only goes up: a later calm or unclear turn must not downgrade an emergency.
+    if (key === 'urgency' && merged.urgency && URGENCY_RANK[value as string] <= URGENCY_RANK[merged.urgency]) continue;
+    merged[key] = value;
   }
   return merged;
 }
@@ -120,63 +116,54 @@ export function getMissingConversationFields(state: ConversationState, facts: Co
       : [];
   }
   if (state === 'confirm_action') {
-    return facts.confirmed === undefined ? ['confirmed'] : [];
+    return facts.confirmed !== true ? ['confirmed'] : [];
   }
   return [];
 }
 
+const NEXT_STATE: Partial<Record<ConversationState, ConversationState>> = {
+  greeted: 'identify_service',
+  identify_service: 'identify_location',
+  identify_location: 'collect_caller_details',
+  collect_caller_details: 'assess_urgency',
+  assess_urgency: 'offer_next_step',
+  offer_next_step: 'confirm_action',
+  confirm_action: 'completed'
+};
+
+// The model only sees the latest utterance, so its suggested state is advisory: only escalation is honored.
 export function applyConversationTurn(
   currentState: ConversationState,
   facts: ConversationFacts,
   proposal: ConversationTurnProposal = {}
 ): { state: ConversationState; facts: ConversationFacts; missingFields: string[] } {
-  if (TERMINAL_STATES.has(currentState)) {
-    return { state: currentState, facts: mergeConversationFacts(facts, proposal.extractedFacts), missingFields: [] };
-  }
+  const incoming = { ...proposal.extractedFacts };
+  // A "yes" only counts as confirmation when the agent is asking for it.
+  if (currentState !== 'confirm_action') delete incoming.confirmed;
+  const mergedFacts = mergeConversationFacts(facts, incoming);
 
-  const mergedFacts = mergeConversationFacts(facts, proposal.extractedFacts);
-  if (mergedFacts.humanAssistanceRequested === true) {
-    validateConversationTransition(currentState, 'escalated');
+  if (TERMINAL_STATES.has(currentState)) {
+    return { state: currentState, facts: mergedFacts, missingFields: [] };
+  }
+  if (mergedFacts.humanAssistanceRequested === true || proposal.suggestedState === 'escalated') {
     return { state: 'escalated', facts: mergedFacts, missingFields: [] };
   }
 
-  let nextState = currentState;
-  if (proposal.suggestedState) {
-    if (!isConversationState(proposal.suggestedState)) {
-      throw new InvalidConversationTransitionError(currentState, proposal.suggestedState);
-    }
-
-    if (proposal.suggestedState !== currentState) {
-      validateConversationTransition(currentState, proposal.suggestedState);
-
-      if (proposal.suggestedState !== 'escalated') {
-        const missingFields = getMissingConversationFields(currentState, mergedFacts);
-        if (missingFields.length > 0) {
-          throw new IncompleteConversationStateError(currentState, missingFields);
-        }
-      }
-      nextState = proposal.suggestedState;
-    }
-  } else {
-    const missing = getMissingConversationFields(currentState, mergedFacts);
-    if (missing.length === 0) {
-      const advance: Partial<Record<ConversationState, ConversationState>> = {
-        greeted: 'identify_service',
-        identify_service: 'identify_location',
-        identify_location: 'collect_caller_details',
-        collect_caller_details: 'assess_urgency',
-        assess_urgency: 'offer_next_step',
-        offer_next_step: 'confirm_action',
-        confirm_action: 'completed'
-      };
-      if (advance[currentState]) nextState = advance[currentState]!;
-    }
+  // Advance through every step whose required facts are already known.
+  let state = currentState;
+  while (NEXT_STATE[state] && getMissingConversationFields(state, mergedFacts).length === 0) {
+    state = NEXT_STATE[state]!;
   }
+  return { state, facts: mergedFacts, missingFields: getMissingConversationFields(state, mergedFacts) };
+}
 
-  if (nextState !== currentState) {
-    validateConversationTransition(currentState, nextState);
+// Everything still to collect from this step to the end of the call, in the order the agent should ask.
+export function getRemainingFields(state: ConversationState, facts: ConversationFacts): string[] {
+  const remaining: string[] = [];
+  for (let step: ConversationState | undefined = state; step; step = NEXT_STATE[step]) {
+    remaining.push(...getMissingConversationFields(step, facts));
   }
-  return { state: nextState, facts: mergedFacts, missingFields: getMissingConversationFields(nextState, mergedFacts) };
+  return remaining;
 }
 
 export class ConversationStateManager {

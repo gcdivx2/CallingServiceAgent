@@ -4,14 +4,19 @@ function required(name: string): string {
   return value;
 }
 
+if (process.env.MAKE_WEBHOOK_URL && !process.env.MAKE_WEBHOOK_SECRET) {
+  throw new Error('MAKE_WEBHOOK_SECRET is required when MAKE_WEBHOOK_URL is set');
+}
+
 export const config = {
   port: Number(process.env.PORT ?? 3000),
   publicBaseUrl: required('PUBLIC_BASE_URL'),
   deepgramApiKey: required('DEEPGRAM_API_KEY'),
   openaiApiKey: required('OPENAI_API_KEY'),
   openaiModel: process.env.OPENAI_MODEL ?? 'gpt-4o-mini',
-  makeWebhookUrl: required('MAKE_WEBHOOK_URL'),
-  makeWebhookSecret: required('MAKE_WEBHOOK_SECRET'),
+  // Optional: without a Make webhook, turns are still captured in PostgreSQL.
+  makeWebhookUrl: process.env.MAKE_WEBHOOK_URL,
+  makeWebhookSecret: process.env.MAKE_WEBHOOK_SECRET,
   twilioAuthToken: process.env.TWILIO_AUTH_TOKEN,
   databaseUrl: process.env.DATABASE_URL,
   pgSslMode: process.env.PGSSLMODE

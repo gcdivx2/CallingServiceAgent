@@ -7,6 +7,7 @@ import { createDeepgram } from './services/deepgram.js';
 import { createOpenAI } from './services/openai.js';
 import { postToMake } from './services/make.js';
 import { TranscriptBuffer } from './services/transcript-buffer.js';
+import { detectHazard } from './services/hazard-check.js';
 import { createDatabasePool } from './services/database.js';
 import {
   upsertCapturedCall,
@@ -15,7 +16,8 @@ import {
   completeCapturedCall
 } from './services/conversation-capture.js';
 import type { VoiceEvent } from './types/events.js';
-import { ConversationStateManager, type ConversationFacts } from './services/conversation-state-machine.js';
+import { ConversationStateManager, getRemainingFields, type ConversationFacts } from './services/conversation-state-machine.js';
+import type { TurnContext } from './services/openai.js';
 
 const app = express();
 const database = createDatabasePool(config.databaseUrl);
@@ -64,52 +66,57 @@ wss.on('connection', (twilioSocket: WebSocket) => {
   const dg = createDeepgram(config.deepgramApiKey);
   const conversationStateManager = database ? new ConversationStateManager(database) : undefined;
 
-  dg.on('open', () => console.log('Deepgram connection open'));
-  dg.on('Results', async (message: unknown) => {
-    const payload = message as {
-      channel?: { alternatives?: Array<{ transcript?: string; confidence?: number }> };
-      is_final?: boolean;
-      speech_final?: boolean;
-    };
-    const alternative = payload.channel?.alternatives?.[0];
-    const transcript = alternative?.transcript?.trim();
-    if (!transcript) return;
+  // Turns run one at a time per call, so a slow OpenAI reply can't let an older turn overwrite a newer one.
+  let turnQueue = Promise.resolve();
 
-    if (payload.is_final || payload.speech_final) {
-      buffer.append(transcript);
-      try {
-        const finalText = buffer.take();
-        if (!finalText) return;
+  async function handleTurn(finalText: string, confidence?: number) {
+    try {
+      turnSequence += 1;
+      if (database && callSid) {
+        await insertCapturedTurn(database, callSid, finalText, turnSequence, confidence);
+      }
 
-        turnSequence += 1;
-        if (database && callSid) {
-          await insertCapturedTurn(database, callSid, finalText, turnSequence, alternative?.confidence);
+      const hazard = detectHazard(finalText);
+      if (hazard) console.warn(`Hazard keyword (${hazard}) on call ${callSid}; escalating`);
+
+      // Tell the model where the call is, so its question follows the call instead of starting over.
+      let context: TurnContext | undefined;
+      if (conversationStateManager && callSid) {
+        try {
+          const current = await conversationStateManager.load(callSid);
+          if (current) {
+            context = { state: current.state, knownFacts: current.facts, stillNeeded: getRemainingFields(current.state, current.facts) };
+          }
+        } catch (error) {
+          console.error('Failed to load conversation state for the turn prompt', error);
         }
+      }
 
-        const extraction = await extract(finalText);
+      const extraction = await extract(finalText, context);
 
-        if (database && callSid) {
-          await insertCallDecision(database, {
-            callSid,
-            turnSequence,
-            intent: extraction.payload.intent,
-            urgency: extraction.payload.urgency,
-            nextQuestion: extraction.payload.nextQuestion,
-            extractedFacts: extraction.payload.extractedFacts as unknown as Record<string, unknown>,
-            missingFields: extraction.payload.missingFields,
-            suggestedAction: extraction.payload.suggestedAction,
-            requiresHuman: extraction.payload.requiresHuman,
-            confidence: extraction.payload.confidence,
-            payload: extraction.payload as unknown as Record<string, unknown>,
-            model: extraction.model,
-            promptVersion: extraction.promptVersion,
-            latencyMs: extraction.latencyMs,
-            inputTokens: extraction.inputTokens,
-            outputTokens: extraction.outputTokens
-          });
-        }
+      if (database && callSid) {
+        await insertCallDecision(database, {
+          callSid,
+          turnSequence,
+          intent: extraction.payload.intent,
+          urgency: extraction.payload.urgency,
+          nextQuestion: extraction.payload.nextQuestion,
+          extractedFacts: extraction.payload.extractedFacts as unknown as Record<string, unknown>,
+          missingFields: extraction.payload.missingFields,
+          suggestedAction: extraction.payload.suggestedAction,
+          requiresHuman: extraction.payload.requiresHuman,
+          confidence: extraction.payload.confidence,
+          payload: extraction.payload as unknown as Record<string, unknown>,
+          model: extraction.model,
+          promptVersion: extraction.promptVersion,
+          latencyMs: extraction.latencyMs,
+          inputTokens: extraction.inputTokens,
+          outputTokens: extraction.outputTokens
+        });
+      }
 
-        if (conversationStateManager && callSid) {
+      if (conversationStateManager && callSid) {
+        try {
           const extractedFacts: ConversationFacts = {};
           const facts = extraction.payload.extractedFacts;
           if (facts.callerName !== null) extractedFacts.callerName = facts.callerName;
@@ -122,29 +129,67 @@ wss.on('connection', (twilioSocket: WebSocket) => {
           if (facts.appointmentPreference !== null) extractedFacts.appointmentPreference = facts.appointmentPreference;
           if (facts.humanAssistanceRequested) extractedFacts.humanAssistanceRequested = true;
           extractedFacts.urgency = extraction.payload.urgency;
+          if (hazard) {
+            extractedFacts.hazard = hazard;
+            extractedFacts.urgency = 'critical';
+          }
 
           await conversationStateManager.processTurn(callSid, {
-            suggestedState: extraction.payload.suggestedState,
+            suggestedState: hazard ? 'escalated' : extraction.payload.suggestedState,
             extractedFacts,
             nextQuestion: extraction.payload.nextQuestion,
             awaitingField: extraction.payload.missingFields[0]
           }, extraction.promptVersion, extraction.model, turnSequence);
+        } catch (error) {
+          console.error('Conversation state update failed', error);
         }
-
-        const event: VoiceEvent = {
-          eventId: randomUUID(),
-          callSid,
-          streamSid,
-          from,
-          to,
-          transcript: finalText,
-          extraction: extraction.payload,
-          occurredAt: new Date().toISOString()
-        };
-        await postToMake(config.makeWebhookUrl, config.makeWebhookSecret, event);
-      } catch (error) {
-        console.error('Post-transcription pipeline error', error);
       }
+
+      const event: VoiceEvent = {
+        eventId: randomUUID(),
+        callSid,
+        streamSid,
+        from,
+        to,
+        transcript: finalText,
+        hazard: hazard ?? null,
+        extraction: extraction.payload,
+        occurredAt: new Date().toISOString()
+      };
+      if (config.makeWebhookUrl && config.makeWebhookSecret) {
+        await postToMake(config.makeWebhookUrl, config.makeWebhookSecret, event);
+      }
+    } catch (error) {
+      console.error('Post-transcription pipeline error', error);
+    }
+  }
+
+  // The Deepgram SDK queues audio sent before its socket opens but never sends that queue,
+  // which cut off the caller's first words. Hold early audio here and send it on open.
+  // Capped at 10 s (500 frames of 20 ms) in case Deepgram never connects.
+  let deepgramOpen = false;
+  const earlyAudio: ArrayBuffer[] = [];
+  dg.on('open', () => {
+    console.log('Deepgram connection open');
+    deepgramOpen = true;
+    for (const chunk of earlyAudio.splice(0)) dg.send(chunk);
+  });
+  dg.on('Results', (message: unknown) => {
+    const payload = message as {
+      channel?: { alternatives?: Array<{ transcript?: string; confidence?: number }> };
+      is_final?: boolean;
+      speech_final?: boolean;
+    };
+    const alternative = payload.channel?.alternatives?.[0];
+    const transcript = alternative?.transcript?.trim();
+    if (!transcript) return;
+
+    if (payload.is_final || payload.speech_final) {
+      buffer.append(transcript);
+      const finalText = buffer.take();
+      if (!finalText) return;
+      const confidence = alternative?.confidence;
+      turnQueue = turnQueue.then(() => handleTurn(finalText, confidence));
     }
   });
   dg.on('error', (error: unknown) => console.error('Deepgram error', error));
@@ -176,7 +221,9 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       }
     } else if (message.event === 'media' && message.media?.payload) {
       const audio = Buffer.from(message.media.payload, 'base64');
-      dg.send(audio.buffer.slice(audio.byteOffset, audio.byteOffset + audio.byteLength) as ArrayBuffer);
+      const chunk = audio.buffer.slice(audio.byteOffset, audio.byteOffset + audio.byteLength) as ArrayBuffer;
+      if (deepgramOpen) dg.send(chunk);
+      else if (earlyAudio.length < 500) earlyAudio.push(chunk);
     } else if (message.event === 'stop') {
       dg.finish();
       if (database && callSid) {
