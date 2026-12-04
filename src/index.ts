@@ -142,7 +142,9 @@ wss.on('connection', (twilioSocket: WebSocket) => {
         extraction: extraction.payload,
         occurredAt: new Date().toISOString()
       };
-      await postToMake(config.makeWebhookUrl, config.makeWebhookSecret, event);
+      if (config.makeWebhookUrl && config.makeWebhookSecret) {
+        await postToMake(config.makeWebhookUrl, config.makeWebhookSecret, event);
+      }
     } catch (error) {
       console.error('Post-transcription pipeline error', error);
     }

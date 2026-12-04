@@ -8,7 +8,8 @@
     "start": "node --env-file-if-exists=.env dist/index.js",
     "test": "vitest run",
     "lint": "eslint src test --max-warnings 0",
-    "db:migrate": "node --env-file-if-exists=.env scripts/migrate.mjs"
+    "db:migrate": "node --env-file-if-exists=.env scripts/migrate.mjs",
+    "fake-call": "node --env-file-if-exists=.env scripts/fake-call.mjs"
   },
   "dependencies": {
     "@deepgram/sdk": "^4.0.0",
