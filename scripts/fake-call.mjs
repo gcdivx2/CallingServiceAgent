@@ -4,6 +4,7 @@
 //
 //   npm run fake-call -- "My kitchen sink is leaking" "I'm at 12 Oak Street"
 //   npm run fake-call -- --file recording.wav
+//   npm run fake-call -- --barge-in "..." "..."   (talks over each reply to test barge-in)
 //
 // Each quoted sentence is spoken by macOS `say`, followed by a pause so Deepgram ends the turn.
 // shortcut: uses macOS `say` and `afconvert` for audio, add ffmpeg if this ever runs off a Mac.
@@ -20,7 +21,8 @@ const FRAME_BYTES = 160; // 20 ms of 8 kHz mu-law, the size Twilio sends
 const PAUSE_SECONDS = 1.5;
 const MULAW_SILENCE = 0xff;
 
-const args = process.argv.slice(2);
+const bargeIn = process.argv.includes('--barge-in');
+const args = process.argv.slice(2).filter(arg => arg !== '--barge-in');
 if (args.length === 0) {
   console.error('Usage: npm run fake-call -- "sentence one" "sentence two"  |  npm run fake-call -- --file audio.wav');
   process.exit(1);
@@ -74,7 +76,9 @@ const send = message => ws.send(JSON.stringify(message));
 // Agent audio plays back to back as it arrives, and each mark is echoed once its audio has played, as Twilio does.
 const streamOpenedAt = Date.now();
 const nowSample = () => Math.round(((Date.now() - streamOpenedAt) * SAMPLE_RATE) / 1000);
-const recording = []; // { at, bytes }
+const recording = []; // { at, bytes, agent }
+const pendingMarks = new Map(); // mark name -> timer that echoes it once played
+let clearsReceived = 0;
 let agentPlaysUntil = 0; // sample where the agent's queued speech ends
 let lastAgentMessageAt = 0;
 let marksHeard = 0;
@@ -84,14 +88,31 @@ ws.on('message', raw => {
   if (message.event === 'media') {
     const bytes = Buffer.from(message.media.payload, 'base64');
     const at = Math.max(nowSample(), agentPlaysUntil);
-    recording.push({ at, bytes });
+    recording.push({ at, bytes, agent: true });
     agentPlaysUntil = at + bytes.length;
   } else if (message.event === 'mark') {
     const playedAt = streamOpenedAt + (agentPlaysUntil * 1000) / SAMPLE_RATE;
-    setTimeout(() => {
+    const echo = () => {
+      pendingMarks.delete(message.mark.name);
       marksHeard += 1;
       if (ws.readyState === WebSocket.OPEN) send({ event: 'mark', streamSid, mark: message.mark });
-    }, Math.max(0, playedAt - Date.now()));
+    };
+    pendingMarks.set(message.mark.name, { timer: setTimeout(echo, Math.max(0, playedAt - Date.now())), echo });
+  } else if (message.event === 'clear') {
+    // Like Twilio: stop the agent's audio now, and echo the marks of everything that was cut.
+    clearsReceived += 1;
+    const now = nowSample();
+    for (let i = recording.length - 1; i >= 0; i--) {
+      const entry = recording[i];
+      if (!entry.agent || entry.at + entry.bytes.length <= now) continue;
+      if (entry.at >= now) recording.splice(i, 1);
+      else entry.bytes = entry.bytes.subarray(0, now - entry.at);
+    }
+    agentPlaysUntil = now;
+    for (const { timer, echo } of [...pendingMarks.values()]) {
+      clearTimeout(timer);
+      echo();
+    }
   }
 });
 
@@ -140,10 +161,16 @@ async function streamAudio(bytes) {
 
 // Take turns like a person: say a sentence, then keep the line open (sending silence)
 // until the agent's reply has finished playing, up to 10 s.
-for (const segment of segments) {
+// With --barge-in, start the next sentence 1 s into each reply instead of waiting for it to finish.
+for (const [index, segment] of segments.entries()) {
   const marksBefore = marksHeard;
   await streamAudio(Buffer.concat([segment, silence(PAUSE_SECONDS)]));
+  const interrupt = bargeIn && index < segments.length - 1;
   for (let waited = 0; waited < 10000 && marksHeard === marksBefore; waited += 200) {
+    if (interrupt && agentPlaysUntil - nowSample() > 0 && waited >= 200) {
+      await streamAudio(silence(1));
+      break;
+    }
     await streamAudio(silence(0.2));
   }
 }
@@ -179,7 +206,8 @@ header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34);
 header.write('data', 36); header.writeUInt32LE(pcm.length, 40);
 const wavPath = path.join(os.tmpdir(), `${callSid}.wav`);
 fs.writeFileSync(wavPath, Buffer.concat([header, pcm]));
-const agentSpoke = recording.length > 1;
+const agentSpoke = recording.some(entry => entry.agent);
+if (clearsReceived > 0) console.log(`The agent stopped talking ${clearsReceived} time(s) when interrupted.`);
 console.log(`Call recording (both sides): ${(totalSamples / SAMPLE_RATE).toFixed(1)}s. Listen with: afplay ${wavPath}`);
 if (!agentSpoke) console.log('The agent sent no audio. Check the server log for "Agent speech failed".');
 

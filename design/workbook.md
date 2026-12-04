@@ -13,7 +13,7 @@ Tracks progress against the slice plan in `design/project-design.md` section 8.
 - [ ] (partial) 1. Setup: local PostgreSQL 18 and Node 26 done, server starts; still to do: Twilio number, tunnel, Twilio signature validation, Twilio fallback URL, A2P 10DLC registration submitted
 - [x] 2. Stream connects: call row on start, stop and close handled
 - [x] 3. Hearing: Deepgram Nova-2 streaming, final transcripts stored as turns (endpointing not yet tuned)
-- [ ] (partial) 4. Speaking: done: Deepgram Aura greeting, each next question and the emergency message sent back over the WebSocket, mark events confirm what was heard, fixed lines pre-synthesized. Not yet: barge-in (Twilio `clear` when the caller talks over the agent), streaming TTS, TTS failure fallback
+- [ ] (partial) 4. Speaking: done: Deepgram Aura greeting, questions and emergency message over the WebSocket, mark events, pre-synthesized fixed lines, barge-in (Twilio `clear` when the caller talks over the agent). Not yet: streaming TTS, TTS failure fallback
 - [x] 5. One AI turn: structured decision extracts facts; the state machine picks the next question
 - [ ] (partial) 6. Fact capture: facts persisted per turn; no end-of-call summary yet
 - [ ] 7. Owner notification: outbox worker sends the summary (currently posts each turn to Make instead)
@@ -24,7 +24,7 @@ Tracks progress against the slice plan in `design/project-design.md` section 8.
 
 1. The Make event (now optional) sends empty `from` and `to` (the database row does have them from the inbound webhook).
 2. Response time per turn is now mostly the OpenAI decision (about 1.5-2.9 s): the agent's lines are fixed and pre-synthesized, except the confirmation read-back (about 1.5-1.8 s of speech). Next lever: a faster model or speaking a short acknowledgement while the AI decides.
-3. The agent talks over the caller: there is no barge-in yet, and the fake caller waits politely, so this only shows on real calls.
+3. Deepgram sometimes transcribes a short, low-confidence word from silence ("I", confidence 0.33, in a fake call), which becomes a phantom turn. Barge-in reacts to any interim words, so line noise could also cut the agent off. Check both on real calls before picking a confidence cutoff.
 4. A leading "I" was dropped once ("Smell gas in the basement") even with the greeting first; watch for it in real calls.
 5. The `assess_urgency` step never asks anything: OpenAI must return an urgency every turn (default `normal`), so urgency is always filled from the first turn.
 

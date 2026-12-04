@@ -83,6 +83,16 @@ wss.on('connection', (twilioSocket: WebSocket) => {
   // echoes back once the caller has heard it.
   let speechQueue = Promise.resolve();
   let utteranceCount = 0;
+  // Marks sent but not yet echoed by Twilio: while any remain, the caller is still hearing the agent.
+  const unheardMarks = new Set<string>();
+
+  // Barge-in: when the caller starts talking over the agent, tell Twilio to drop the queued speech.
+  function stopSpeaking() {
+    if (unheardMarks.size === 0 || !streamSid || twilioSocket.readyState !== twilioSocket.OPEN) return;
+    twilioSocket.send(JSON.stringify({ event: 'clear', streamSid }));
+    unheardMarks.clear();
+    console.log('Caller talked over the agent; stopped playback');
+  }
   function speak(text: string) {
     if (!text.trim()) return;
     speechQueue = speechQueue.then(async () => {
@@ -98,7 +108,9 @@ wss.on('connection', (twilioSocket: WebSocket) => {
           }));
         }
         utteranceCount += 1;
-        twilioSocket.send(JSON.stringify({ event: 'mark', streamSid, mark: { name: `utterance-${utteranceCount}` } }));
+        const markName = `utterance-${utteranceCount}`;
+        unheardMarks.add(markName);
+        twilioSocket.send(JSON.stringify({ event: 'mark', streamSid, mark: { name: markName } }));
         console.log(`Agent says (TTS ${Date.now() - startedAt} ms): ${text}`);
       } catch (error) {
         console.error('Agent speech failed', error);
@@ -234,6 +246,8 @@ wss.on('connection', (twilioSocket: WebSocket) => {
     const alternative = payload.channel?.alternatives?.[0];
     const transcript = alternative?.transcript?.trim();
     if (!transcript) return;
+    // Interim results arrive within a few hundred ms of the caller speaking, so react to those, not finals.
+    stopSpeaking();
 
     if (payload.is_final || payload.speech_final) {
       buffer.append(transcript);
@@ -278,6 +292,7 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       if (deepgramOpen) dg.send(chunk);
       else if (earlyAudio.length < 500) earlyAudio.push(chunk);
     } else if (message.event === 'mark') {
+      if (message.mark?.name) unheardMarks.delete(message.mark.name);
       console.log(`Caller heard ${message.mark?.name ?? 'an utterance'}`);
     } else if (message.event === 'stop') {
       dg.finish();
