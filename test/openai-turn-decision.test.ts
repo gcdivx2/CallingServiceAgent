@@ -18,7 +18,8 @@ const validDecision = {
     problemDescription: 'Burst pipe',
     callbackPreference: null,
     appointmentPreference: null,
-    humanAssistanceRequested: false
+    humanAssistanceRequested: false,
+    confirmed: null
   },
   missingFields: ['address'],
   suggestedAction: 'continue_collection',

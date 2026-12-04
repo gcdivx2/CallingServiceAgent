@@ -24,6 +24,7 @@ export type TurnDecision = {
     callbackPreference: string | null;
     appointmentPreference: string | null;
     humanAssistanceRequested: boolean;
+    confirmed: boolean | null;
   };
   missingFields: string[];
   suggestedAction: SuggestedAction;
@@ -67,9 +68,10 @@ const schema = {
         problemDescription: { type: ['string', 'null'] },
         callbackPreference: { type: ['string', 'null'] },
         appointmentPreference: { type: ['string', 'null'] },
-        humanAssistanceRequested: { type: 'boolean' }
+        humanAssistanceRequested: { type: 'boolean' },
+        confirmed: { type: ['boolean', 'null'] }
       },
-      required: ['callerName', 'callerPhone', 'address', 'accessNotes', 'serviceCategory', 'problemDescription', 'callbackPreference', 'appointmentPreference', 'humanAssistanceRequested']
+      required: ['callerName', 'callerPhone', 'address', 'accessNotes', 'serviceCategory', 'problemDescription', 'callbackPreference', 'appointmentPreference', 'humanAssistanceRequested', 'confirmed']
     },
     missingFields: { type: 'array', items: { type: 'string' } },
     suggestedAction: { type: 'string', enum: [...SUGGESTED_ACTIONS] },
@@ -118,6 +120,9 @@ export function validateTurnDecision(value: unknown): TurnDecision {
   if (typeof facts.humanAssistanceRequested !== 'boolean') {
     throw new MalformedTurnDecisionError('invalid extractedFacts.humanAssistanceRequested');
   }
+  if (facts.confirmed !== null && typeof facts.confirmed !== 'boolean') {
+    throw new MalformedTurnDecisionError('invalid extractedFacts.confirmed');
+  }
 
   return {
     intent: decision.intent as TurnIntent,
@@ -132,7 +137,8 @@ export function validateTurnDecision(value: unknown): TurnDecision {
       problemDescription: facts.problemDescription as string | null,
       callbackPreference: facts.callbackPreference as string | null,
       appointmentPreference: facts.appointmentPreference as string | null,
-      humanAssistanceRequested: facts.humanAssistanceRequested
+      humanAssistanceRequested: facts.humanAssistanceRequested,
+      confirmed: facts.confirmed as boolean | null
     },
     missingFields: [...decision.missingFields] as string[],
     suggestedAction: decision.suggestedAction as SuggestedAction,
@@ -156,7 +162,8 @@ export function conservativeTurnFallback(): TurnDecision {
       problemDescription: null,
       callbackPreference: null,
       appointmentPreference: null,
-      humanAssistanceRequested: false
+      humanAssistanceRequested: false,
+      confirmed: null
     },
     missingFields: ['callerIntent'],
     suggestedAction: 'continue_collection',
@@ -180,7 +187,7 @@ export function createOpenAI(apiKey: string, model: string) {
           json_schema: { name: 'voice_turn_decision', strict: true, schema }
         },
         messages: [
-          { role: 'system', content: 'Make one conservative structured turn decision from the caller transcript. Never invent facts. Ask only a bounded next question.' },
+          { role: 'system', content: 'Make one conservative structured turn decision from the caller transcript. Never invent facts. Ask only a bounded next question. Set confirmed to true only if the caller explicitly agrees to the proposed next step, false if they decline it, otherwise null.' },
           { role: 'user', content: transcript }
         ]
       });
@@ -199,7 +206,7 @@ export function createOpenAI(apiKey: string, model: string) {
       return {
         payload,
         model: completion.model,
-        promptVersion: 'voice-turn-v1',
+        promptVersion: 'voice-turn-v2',
         latencyMs: Date.now() - startedAt,
         inputTokens: completion.usage?.prompt_tokens,
         outputTokens: completion.usage?.completion_tokens
@@ -209,7 +216,7 @@ export function createOpenAI(apiKey: string, model: string) {
         return {
           payload: conservativeTurnFallback(),
           model,
-          promptVersion: 'voice-turn-v1-fallback',
+          promptVersion: 'voice-turn-v2-fallback',
           latencyMs: Date.now() - startedAt
         };
       }

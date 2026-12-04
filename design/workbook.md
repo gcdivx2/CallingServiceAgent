@@ -14,7 +14,7 @@ Tracks progress against the slice plan in `design/project-design.md` section 8.
 - [x] 2. Stream connects: call row on start, stop and close handled
 - [x] 3. Hearing: Deepgram Nova-2 streaming, final transcripts stored as turns (endpointing not yet tuned)
 - [ ] 4. Speaking: Deepgram Aura greeting sent back over the WebSocket, mark events
-- [ ] (partial) 5. One AI turn: structured decision and state machine exist; spoken text is not first in the schema, and see known issues
+- [ ] (partial) 5. One AI turn: structured decision and state machine work; spoken text is not first in the schema yet
 - [ ] (partial) 6. Fact capture: facts persisted per turn; no end-of-call summary yet
 - [ ] 7. Owner notification: outbox worker sends the summary (currently posts each turn to Make instead)
 - [ ] 8. Escalation basics: transfer to a person, keyword hazard check from any state
@@ -22,13 +22,10 @@ Tracks progress against the slice plan in `design/project-design.md` section 8.
 
 ## Known issues to fix before test calls
 
-From the review of ai-playground PR #4:
+1. The Make event sends empty `from` and `to` (the database row does have them from the inbound webhook).
+2. The `assess_urgency` step never asks anything: OpenAI must return an urgency every turn (default `normal`), so urgency is always filled from the first turn.
 
-1. OpenAI sees only the latest sentence, not the current state, so its suggested state is a guess. Invalid suggestions throw, and the throw also skips the Make post. The fallback decision always suggests `greeted`, which throws after the first step. Fix: ignore suggested states except `escalated` and use the deterministic auto-advance.
-2. `completed` is unreachable: nothing sets the `confirmed` fact. Add it to the OpenAI schema and the fact mapping.
-3. Urgency is overwritten every turn, so the fallback (`normal`) can downgrade a `critical` call. Keep the highest urgency seen.
-4. Deepgram final chunks are processed concurrently, so turns can finish out of order and older facts overwrite newer ones. Chain turns per connection.
-5. The Make event sends empty `from` and `to` (the database row does have them from the inbound webhook).
+Fixed 2026-12-04 (from the review of ai-playground PR #4): model state suggestions no longer throw or drop the Make post (only escalation is honored; steps advance deterministically, several per turn if already answered); `confirmed` added so calls can complete; urgency never goes down; turns run in order per call.
 
 ## Completed
 

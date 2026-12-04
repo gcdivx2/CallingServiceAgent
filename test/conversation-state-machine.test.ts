@@ -3,7 +3,6 @@ import {
   applyConversationTurn,
   ConversationStateManager,
   getMissingConversationFields,
-  IncompleteConversationStateError,
   InvalidConversationTransitionError,
   mergeConversationFacts,
   validateConversationTransition
@@ -57,10 +56,53 @@ describe('ConversationStateMachine', () => {
     }).state).toBe('completed');
   });
 
-  it('blocks AI-suggested advancement when required facts are missing', () => {
-    expect(() => applyConversationTurn('identify_service', {}, {
-      suggestedState: 'identify_location'
-    })).toThrow(IncompleteConversationStateError);
+  it('ignores AI-suggested advancement when required facts are missing', () => {
+    const result = applyConversationTurn('identify_service', {}, {
+      suggestedState: 'confirm_action'
+    });
+    expect(result.state).toBe('identify_service');
+  });
+
+  it('does not throw or move back on the fallback greeted suggestion', () => {
+    const result = applyConversationTurn('collect_caller_details', { callerName: 'Jane' }, {
+      suggestedState: 'greeted'
+    });
+    expect(result.state).toBe('collect_caller_details');
+    expect(result.missingFields).toEqual(['callerPhone']);
+  });
+
+  it('advances through every step already answered in one turn', () => {
+    const result = applyConversationTurn('greeted', {}, {
+      extractedFacts: {
+        serviceCategory: 'plumbing',
+        problemDescription: 'Burst pipe',
+        address: '12 Oak St',
+        callerName: 'Jane',
+        callerPhone: '5550142',
+        urgency: 'high'
+      }
+    });
+    expect(result.state).toBe('offer_next_step');
+  });
+
+  it('never downgrades urgency', () => {
+    expect(mergeConversationFacts({ urgency: 'critical' }, { urgency: 'normal' }).urgency).toBe('critical');
+    expect(mergeConversationFacts({ urgency: 'normal' }, { urgency: 'critical' }).urgency).toBe('critical');
+  });
+
+  it('completes only when the caller confirms at the confirm step', () => {
+    const early = applyConversationTurn('offer_next_step', {}, {
+      extractedFacts: { callbackPreference: 'Tomorrow morning', confirmed: true }
+    });
+    expect(early.state).toBe('confirm_action');
+    expect(early.facts.confirmed).toBeUndefined();
+
+    expect(applyConversationTurn('confirm_action', early.facts, {
+      extractedFacts: { confirmed: false }
+    }).state).toBe('confirm_action');
+    expect(applyConversationTurn('confirm_action', early.facts, {
+      extractedFacts: { confirmed: true }
+    }).state).toBe('completed');
   });
 
   it('allows AI-suggested advancement when required facts are complete', () => {
