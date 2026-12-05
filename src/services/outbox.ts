@@ -109,7 +109,8 @@ export function createEmailSender(resendApiKey: string | undefined, from: string
         'Content-Type': 'application/json',
         'Idempotency-Key': idempotencyKey // a retry after a lost response doesn't send a second email
       },
-      body: JSON.stringify({ from, to: [email.to], subject: email.subject, text: email.text })
+      body: JSON.stringify({ from, to: [email.to], subject: email.subject, text: email.text }),
+      signal: AbortSignal.timeout(10_000) // a hung request would stall the worker for every queued email
     });
     if (!response.ok) throw new Error(`Resend failed: ${response.status} ${await response.text()}`);
   };

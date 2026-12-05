@@ -18,7 +18,8 @@ export async function postToMake(url: string, secret: string, event: VoiceEvent)
       'x-ai-timestamp': timestamp,
       'x-ai-signature': `sha256=${signature}`
     },
-    body
+    body,
+    signal: AbortSignal.timeout(10_000)
   });
 
   if (!response.ok) {

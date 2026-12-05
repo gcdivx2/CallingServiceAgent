@@ -15,7 +15,9 @@ export function createTts(apiKey: string) {
       {
         method: 'POST',
         headers: { Authorization: `Token ${apiKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text })
+        body: JSON.stringify({ text }),
+        // Covers the streamed body too: a hung request would block every later line, the emergency message included.
+        signal: AbortSignal.timeout(10_000)
       }
     );
     if (!response.ok) {
