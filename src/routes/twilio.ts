@@ -7,7 +7,7 @@ import { isValidTwilioWebhook, streamToken } from '../services/twilio-auth.js';
 
 export async function inboundVoice(req: Request, res: Response, database?: Pool) {
   // Twilio signs the exact public URL it called, including any query string.
-  if (config.twilioAuthToken && !isValidTwilioWebhook(
+  if (!isValidTwilioWebhook(
     config.twilioAuthToken,
     req.header('X-Twilio-Signature'),
     `${config.publicBaseUrl}${req.originalUrl}`,
@@ -43,8 +43,6 @@ export async function inboundVoice(req: Request, res: Response, database?: Pool)
   // The stream's start message doesn't carry the caller's numbers, so pass them along like the call SID.
   stream.parameter({ name: 'from', value: String(req.body.From ?? '') });
   stream.parameter({ name: 'to', value: String(req.body.To ?? '') });
-  if (config.twilioAuthToken) {
-    stream.parameter({ name: 'token', value: streamToken(config.twilioAuthToken, callSid) });
-  }
+  stream.parameter({ name: 'token', value: streamToken(config.twilioAuthToken, callSid) });
   res.type('text/xml').send(response.toString());
 }

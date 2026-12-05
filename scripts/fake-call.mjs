@@ -62,11 +62,11 @@ const speechSeconds = segments.reduce((total, segment) => total + segment.length
 console.log(`Call ${callSid}: ${segments.length} segment(s), ${speechSeconds.toFixed(1)}s of caller speech`);
 
 // 1. The inbound webhook Twilio calls first.
-// Signed like Twilio when TWILIO_AUTH_TOKEN is set: over the public URL the server expects.
+// Signed like Twilio, over the public URL the server expects (the server rejects unsigned calls).
 const inboundParams = { CallSid: callSid, From: '+15555550100', To: '+15555550199' };
 const headers = {};
 if (process.env.TWILIO_AUTH_TOKEN) {
-  const signedUrl = `${process.env.PUBLIC_BASE_URL ?? baseUrl}/voice/inbound`;
+  const signedUrl = `${(process.env.PUBLIC_BASE_URL ?? baseUrl).replace(/\/+$/, '')}/voice/inbound`;
   headers['X-Twilio-Signature'] = twilio.getExpectedTwilioSignature(process.env.TWILIO_AUTH_TOKEN, signedUrl, inboundParams);
 }
 const inbound = await fetch(`${baseUrl}/voice/inbound`, { method: 'POST', headers, body: new URLSearchParams(inboundParams) });
