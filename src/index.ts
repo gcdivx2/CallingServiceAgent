@@ -302,7 +302,6 @@ wss.on('connection', (twilioSocket: WebSocket) => {
           updated = await conversationStateManager.processTurn(callSid, {
             suggestedState: hazard ? 'escalated' : extraction.payload.suggestedState,
             extractedFacts,
-            nextQuestion: extraction.payload.nextQuestion,
             awaitingField: extraction.payload.missingFields[0]
           }, extraction.promptVersion, extraction.model, turnSequence);
         } catch (error) {
@@ -332,6 +331,8 @@ wss.on('connection', (twilioSocket: WebSocket) => {
           const stt = metrics.speechToTextMs.at(-1);
           console.log(`Turn ${turn} timing: speech-to-text ${Math.round(stt ?? 0)} ms, AI ${extraction.latencyMs} ms, reply sent ${Math.round(sentAt - callerStoppedAt)} ms after the caller stopped`);
         });
+        await conversationStateManager?.saveAgentQuestion(callSid, reply)
+          .catch(error => console.error('Failed to save the agent question', error));
       }
 
       const event: VoiceEvent = {
