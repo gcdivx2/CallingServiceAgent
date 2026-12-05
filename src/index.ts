@@ -210,12 +210,16 @@ wss.on('connection', (twilioSocket: WebSocket) => {
 
   // Turns run one at a time per call, so a slow OpenAI reply can't let an older turn overwrite a newer one.
   let turnQueue = Promise.resolve();
+  // The first hazard always gets the emergency message, whatever state the call is in (escalated and completed can't change).
+  let emergencyAnnounced = false;
 
   async function handleTurn(finalText: string, confidence: number | undefined, callerStoppedAt: number) {
     try {
       turnSequence += 1;
+      // Saving is logged on failure, never allowed to stop the reply: a database blip must not silence an emergency.
       if (database && callSid) {
-        await insertCapturedTurn(database, callSid, finalText, turnSequence, confidence);
+        await insertCapturedTurn(database, callSid, finalText, turnSequence, confidence)
+          .catch(error => console.error('Failed to save caller turn', error));
       }
 
       const hazard = detectHazard(finalText);
@@ -267,7 +271,7 @@ wss.on('connection', (twilioSocket: WebSocket) => {
           latencyMs: extraction.latencyMs,
           inputTokens: extraction.inputTokens,
           outputTokens: extraction.outputTokens
-        });
+        }).catch(error => console.error('Failed to save turn decision', error));
       }
 
       if (conversationStateManager && callSid) {
@@ -307,8 +311,10 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       const justEscalated = updated?.state === 'escalated' && context?.state !== 'escalated';
       const misunderstood = /-(fallback|error)$/.test(extraction.promptVersion);
       let reply: string | undefined;
-      if (hazard && (justEscalated || !updated)) reply = transferCall ? EMERGENCY_TRANSFER_MESSAGE : EMERGENCY_MESSAGE;
-      else if (justEscalated) reply = transferCall ? HUMAN_TRANSFER_MESSAGE : HUMAN_REQUEST_MESSAGE;
+      if (hazard && !emergencyAnnounced) {
+        emergencyAnnounced = true;
+        reply = transferCall ? EMERGENCY_TRANSFER_MESSAGE : EMERGENCY_MESSAGE;
+      } else if (justEscalated) reply = transferCall ? HUMAN_TRANSFER_MESSAGE : HUMAN_REQUEST_MESSAGE;
       else if (!updated || misunderstood) reply = extraction.payload.nextQuestion;
       else if (!(updated.state === 'completed' && context?.state === 'completed')) reply = nextQuestion(updated.state, updated.facts);
       if (reply) {
