@@ -5,6 +5,7 @@ export type CallSummaryInput = {
   state?: string | null;
   facts?: ConversationFacts;
   missingFields?: string[];
+  transferredTo?: string;
 };
 
 const FIELD_NAMES: Record<string, string> = {
@@ -18,7 +19,7 @@ const FIELD_NAMES: Record<string, string> = {
 };
 
 // Built only from facts the state machine kept, not written by the AI, so it can't add anything the caller didn't say.
-export function buildCallSummary({ from, state, facts = {}, missingFields = [] }: CallSummaryInput) {
+export function buildCallSummary({ from, state, facts = {}, missingFields = [], transferredTo }: CallSummaryInput) {
   const emergency = Boolean(facts.hazard) || facts.urgency === 'critical';
   const service = facts.serviceCategory ?? 'service';
   const who = facts.callerName ?? from ?? 'unknown caller';
@@ -38,7 +39,8 @@ export function buildCallSummary({ from, state, facts = {}, missingFields = [] }
     facts.appointmentPreference ? `Wants an appointment: ${facts.appointmentPreference}` : '',
     facts.accessNotes ? `Access notes: ${facts.accessNotes}` : '',
     facts.humanAssistanceRequested ? 'Asked to speak with a person.' : '',
-    state === 'completed' ? 'The caller confirmed the next step.'
+    transferredTo ? `The call was transferred to ${transferredTo}.`
+      : state === 'completed' ? 'The caller confirmed the next step.'
       : state === 'escalated' ? 'The call was escalated: follow up with this caller personally.'
       : `Call ended before it was finished (last step: ${(state ?? 'not started').replace(/_/g, ' ')}).`,
     missingFields.length ? `Still needed: ${missingFields.map(field => FIELD_NAMES[field] ?? field).join(', ')}` : ''

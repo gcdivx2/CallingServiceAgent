@@ -17,7 +17,7 @@ Tracks progress against the slice plan in `design/project-design.md` section 8.
 - [x] 5. One AI turn: structured decision extracts facts; the state machine picks the next question
 - [x] 6. Fact capture: facts persisted per turn; end-of-call summary built from the saved facts (not AI-written) and saved on `calls.summary`; the agent offers the caller ID back digit by digit ("Is the number you're calling from ... the best one to reach you?"). A yes stores that number deterministically, a no or a different number falls back to the caller's own (US caller IDs only; others get the plain question)
 - [x] 7. Owner notification: at call end the summary and an `owner_summary_email` outbox event are saved in one transaction; an in-process worker sends it with Resend (retries after 1, 4, 9, 16 min, then `failed`). Needs `OWNER_EMAIL` and `RESEND_API_KEY`; without the key the email is only logged. Emergencies are flagged in the subject but only sent after the call ends; live escalation is Step 8
-- [ ] (partial) 8. Escalation basics: keyword hazard check escalates from any state (done); transfer to a person not started
+- [ ] (partial) 8. Escalation basics: keyword hazard check escalates from any state; on escalation (hazard or the caller asking for a person) the agent says it is connecting them, waits until that line is heard, then replaces the call's TwiML with a `<Dial>` to `TRANSFER_PHONE` (20 s ring, then a goodbye line). If transfer is off or Twilio refuses it, the agent goes back to taking name and number. Done in code and fake calls (refused-transfer path only); still to test: a real transfer on a live Twilio number
 - [x] 9. Metrics: per-turn timing (speech-to-text, AI, speech, reply time after the caller stops) is logged, and one `call_metrics` row per call stores averages, the slowest reply, AI tokens, new speech characters, interruptions and an estimated cost (assumed list prices in `src/services/call-metrics.ts`, to be checked)
 
 ## Known issues to fix before test calls
@@ -26,6 +26,8 @@ Tracks progress against the slice plan in `design/project-design.md` section 8.
 2. Deepgram sometimes transcribes a short, low-confidence word from silence ("I", confidence 0.33, in a fake call), which becomes a phantom turn. Barge-in reacts to any interim words, so line noise could also cut the agent off. Check both on real calls before picking a confidence cutoff.
 3. A leading "I" was dropped once ("Smell gas in the basement") even with the greeting first; watch for it in real calls.
 4. The `assess_urgency` step never asks anything: OpenAI must return an urgency every turn (default `normal`), so urgency is always filled from the first turn.
+
+Also fixed 2026-12-04: the AI no longer sees the caller ID fact. It had copied it as the caller's phone number when they only gave their name, which skipped the number offer.
 
 Also fixed 2026-12-04: the Make event now carries the caller's and the business's numbers (`from`, `to`); the inbound webhook passes them to the media stream as stream parameters.
 
@@ -70,7 +72,9 @@ OPENAI_API_KEY=
 OPENAI_MODEL=gpt-5.4-mini
 MAKE_WEBHOOK_URL=
 MAKE_WEBHOOK_SECRET=
+TWILIO_ACCOUNT_SID=
 TWILIO_AUTH_TOKEN=
+TRANSFER_PHONE=
 OWNER_EMAIL=
 RESEND_API_KEY=
 EMAIL_FROM=
