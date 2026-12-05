@@ -23,6 +23,11 @@ export const config = {
   makeWebhookUrl: process.env.MAKE_WEBHOOK_URL,
   makeWebhookSecret: process.env.MAKE_WEBHOOK_SECRET,
   twilioAuthToken: process.env.TWILIO_AUTH_TOKEN,
+  // Optional: without OWNER_EMAIL summaries are only saved; without RESEND_API_KEY emails are only logged.
+  ownerEmail: process.env.OWNER_EMAIL,
+  resendApiKey: process.env.RESEND_API_KEY,
+  // Resend's shared test sender only delivers to the Resend account's own address; use a verified domain for others.
+  emailFrom: process.env.EMAIL_FROM ?? 'Call Agent <onboarding@resend.dev>',
   databaseUrl: process.env.DATABASE_URL,
   pgSslMode: process.env.PGSSLMODE
 };

@@ -44,4 +44,6 @@ It takes turns like a real caller (waits for the greeting and for each reply bef
 
 Set `TWILIO_AUTH_TOKEN` to verify that requests come from Twilio: the inbound webhook must carry a valid `X-Twilio-Signature` for `PUBLIC_BASE_URL` plus the path, and the media stream must return the per-call token the webhook issued. It is required when `NODE_ENV=production`. Without it the server logs a warning and accepts anything, which is only for local development. The fake caller signs its requests when the token is set.
 
+When a call ends, the server saves a summary built from the facts the caller gave. If `OWNER_EMAIL` is set, it also emails the summary to that address using [Resend](https://resend.com) (`RESEND_API_KEY`). Without the key, the email is only printed in the server log. Resend's default sender, `onboarding@resend.dev`, only delivers to the Resend account's own address. To send anywhere else, verify a domain and set `EMAIL_FROM`.
+
 `npm test`, `npm run lint` and `npm run build` check the code. `GET /health` reports database connectivity when `DATABASE_URL` is set. On Render, set `PGSSLMODE=require` when the database requires TLS.
