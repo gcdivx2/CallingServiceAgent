@@ -70,13 +70,21 @@ const TRANSFER_FAILED_MESSAGE = "I couldn't reach anyone just now. Can I get you
 // Pre-synthesized, so it still plays when synthesizing a new line fails. Asking again re-runs the turn.
 const SPEECH_FAILED_MESSAGE = "Sorry, I'm having a little trouble on my end. Could you say that once more?";
 const HUMAN_REQUEST_MESSAGE = "I've noted that you'd like to speak with a person. Can I get your name and the best number to reach you?";
+// Speech-to-text dropped mid-call: the agent can no longer hear, so it hands over or hangs up instead of asking questions.
+const CANT_HEAR_TRANSFER_MESSAGE = "Sorry, I'm having trouble hearing you. Let me connect you to someone.";
+const CANT_HEAR_GOODBYE_MESSAGE = "Sorry, I'm having trouble hearing you right now. Someone will call you back shortly. Goodbye.";
 // Synthesize the fixed lines at startup so callers don't wait for them.
 const transferCall = config.twilioAccountSid && config.transferPhone
   ? createCallTransfer(config.twilioAccountSid, config.twilioAuthToken, config.transferPhone)
   : undefined;
 if (!transferCall) console.warn('Call transfer is off (needs TWILIO_ACCOUNT_SID and TRANSFER_PHONE): escalated calls only take details.');
-const TRANSFER_LINES = transferCall ? [EMERGENCY_TRANSFER_MESSAGE, HUMAN_TRANSFER_MESSAGE, TRANSFER_FAILED_MESSAGE] : [];
-for (const line of [GREETING, EMERGENCY_MESSAGE, HUMAN_REQUEST_MESSAGE, SPEECH_FAILED_MESSAGE, ...TRANSFER_LINES, ...FIXED_QUESTIONS]) {
+const TRANSFER_LINES = transferCall
+  ? [EMERGENCY_TRANSFER_MESSAGE, HUMAN_TRANSFER_MESSAGE, TRANSFER_FAILED_MESSAGE, CANT_HEAR_TRANSFER_MESSAGE]
+  : [];
+for (const line of [
+  GREETING, EMERGENCY_MESSAGE, HUMAN_REQUEST_MESSAGE, SPEECH_FAILED_MESSAGE, CANT_HEAR_GOODBYE_MESSAGE,
+  ...TRANSFER_LINES, ...FIXED_QUESTIONS
+]) {
   tts(line).catch(error => console.error('Failed to pre-synthesize agent line', error));
 }
 
@@ -129,8 +137,8 @@ wss.on('connection', (twilioSocket: WebSocket) => {
   // Hands the call to a person once they've heard why; if Twilio refuses, the agent goes back to taking details.
   let transferredTo: string | undefined;
   let transfer: Promise<void> = Promise.resolve();
-  function transferToPerson() {
-    transfer = transfer.then(async () => {
+  function transferToPerson(fallback: string | null = TRANSFER_FAILED_MESSAGE) {
+    return transfer = transfer.then(async () => {
       if (!transferCall || transferredTo) return;
       await waitUntilHeard();
       try {
@@ -139,7 +147,7 @@ wss.on('connection', (twilioSocket: WebSocket) => {
         console.log(`Call ${callSid} transferred to the owner's phone`);
       } catch (error) {
         console.error('Call transfer failed', error);
-        await speak(TRANSFER_FAILED_MESSAGE);
+        if (fallback) await speak(fallback);
       }
     });
   }
@@ -317,7 +325,7 @@ wss.on('connection', (twilioSocket: WebSocket) => {
         // Response time is what the caller feels: from when they stopped talking to when the reply goes out.
         const turn = turnSequence;
         const spoken = speak(reply);
-        if (reply === EMERGENCY_TRANSFER_MESSAGE || reply === HUMAN_TRANSFER_MESSAGE) void spoken.then(transferToPerson);
+        if (reply === EMERGENCY_TRANSFER_MESSAGE || reply === HUMAN_TRANSFER_MESSAGE) void spoken.then(() => transferToPerson());
         void spoken.then(sentAt => {
           if (!sentAt) return;
           metrics.responseMs.push(sentAt - callerStoppedAt);
@@ -337,8 +345,10 @@ wss.on('connection', (twilioSocket: WebSocket) => {
         extraction: extraction.payload,
         occurredAt: new Date().toISOString()
       };
+      // Not awaited: a slow Make webhook must not hold up the caller's next turn.
       if (config.makeWebhookUrl && config.makeWebhookSecret) {
-        await postToMake(config.makeWebhookUrl, config.makeWebhookSecret, event);
+        void postToMake(config.makeWebhookUrl, config.makeWebhookSecret, event)
+          .catch(error => console.error('Make webhook failed', error));
       }
     } catch (error) {
       console.error('Post-transcription pipeline error', error);
@@ -394,6 +404,23 @@ wss.on('connection', (twilioSocket: WebSocket) => {
   });
   dg.on('UtteranceEnd', endTurn);
   dg.on('error', (error: unknown) => console.error('Deepgram error', error));
+  // Deepgram dropped while the call is live (we call dg.finish() only when the call is already over).
+  dg.on('close', () => {
+    if (callEnded || !callSid || twilioSocket.readyState !== twilioSocket.OPEN) return;
+    console.error(`Call ${callSid}: speech-to-text connection closed mid-call`);
+    void (async () => {
+      await turnQueue; // a turn already heard replies first, so the goodbye is the last thing said
+      if (transferCall && !transferredTo) {
+        await speak(CANT_HEAR_TRANSFER_MESSAGE);
+        await transferToPerson(null);
+        if (transferredTo) return;
+      }
+      await speak(CANT_HEAR_GOODBYE_MESSAGE);
+      await waitUntilHeard();
+      // No TwiML follows the stream, so closing it ends the call.
+      twilioSocket.close();
+    })();
+  });
 
   // Once per call, after any turn still in progress has replied: save metrics, the summary, and queue the owner email.
   let callEnded = false;
