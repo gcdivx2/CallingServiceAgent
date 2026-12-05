@@ -145,6 +145,18 @@ describe('ConversationStateMachine', () => {
     expect(applyConversationTurn('collect_caller_details', facts, { extractedFacts: { confirmed: true } }).facts.callerPhone).toBeUndefined();
   });
 
+  it('files a call back as a callback even when the model calls it an appointment', () => {
+    const both = applyConversationTurn('offer_next_step', {}, { extractedFacts: { callbackPreference: 'this afternoon', appointmentPreference: 'callback this afternoon' } });
+    expect(both.facts.callbackPreference).toBe('this afternoon');
+    expect(both.facts.appointmentPreference).toBeUndefined();
+
+    const misfiled = applyConversationTurn('offer_next_step', {}, { extractedFacts: { appointmentPreference: 'a call back tomorrow' } });
+    expect(misfiled.facts.callbackPreference).toBe('a call back tomorrow');
+
+    const visit = applyConversationTurn('offer_next_step', {}, { extractedFacts: { appointmentPreference: 'Tuesday morning' } });
+    expect(visit.facts.appointmentPreference).toBe('Tuesday morning');
+  });
+
   it('never downgrades urgency', () => {
     expect(mergeConversationFacts({ urgency: 'critical' }, { urgency: 'normal' }).urgency).toBe('critical');
     expect(mergeConversationFacts({ urgency: 'normal' }, { urgency: 'critical' }).urgency).toBe('critical');

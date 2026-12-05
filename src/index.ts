@@ -353,6 +353,19 @@ wss.on('connection', (twilioSocket: WebSocket) => {
     deepgramOpen = true;
     for (const chunk of earlyAudio.splice(0)) dg.send(chunk);
   });
+  // The caller's turn ends when Deepgram hears 500 ms of silence (speech_final) or, as a backup, an utterance end.
+  let turnConfidence: number | undefined; // lowest confidence of the pieces, so one unclear piece isn't hidden
+  let callerStoppedAt = 0;
+  function endTurn() {
+    const finalText = buffer.take();
+    if (!finalText) return;
+    const confidence = turnConfidence;
+    const stoppedAt = callerStoppedAt;
+    turnConfidence = undefined;
+    metrics.speechToTextMs.push(Date.now() - stoppedAt);
+    if (confidence !== undefined) metrics.confidences.push(confidence);
+    turnQueue = turnQueue.then(() => handleTurn(finalText, confidence, stoppedAt));
+  }
   dg.on('Results', (message: unknown) => {
     const payload = message as {
       channel?: { alternatives?: Array<{ transcript?: string; confidence?: number }> };
@@ -363,23 +376,21 @@ wss.on('connection', (twilioSocket: WebSocket) => {
     };
     const alternative = payload.channel?.alternatives?.[0];
     const transcript = alternative?.transcript?.trim();
-    if (!transcript) return;
-    // Interim results arrive within a few hundred ms of the caller speaking, so react to those, not finals.
-    stopSpeaking();
-
-    if (payload.is_final || payload.speech_final) {
-      buffer.append(transcript);
-      const finalText = buffer.take();
-      if (!finalText) return;
-      const confidence = alternative?.confidence;
-      // Deepgram reports where the words sit in the audio stream; the caller stopped talking at start + duration.
-      const callerStoppedAt = audioStartedAt + ((payload.start ?? 0) + (payload.duration ?? 0)) * 1000;
-      metrics.speechToTextMs.push(Date.now() - callerStoppedAt);
-      metrics.callerSpeakingSeconds += payload.duration ?? 0;
-      if (confidence !== undefined) metrics.confidences.push(confidence);
-      turnQueue = turnQueue.then(() => handleTurn(finalText, confidence, callerStoppedAt));
+    if (transcript) {
+      // Interim results arrive within a few hundred ms of the caller speaking, so react to those, not finals.
+      stopSpeaking();
+      // A final result is one finished piece of the caller's turn; collect pieces until they stop talking.
+      if (payload.is_final) {
+        buffer.append(transcript);
+        metrics.callerSpeakingSeconds += payload.duration ?? 0;
+        if (alternative?.confidence !== undefined) turnConfidence = Math.min(turnConfidence ?? 1, alternative.confidence);
+        // Deepgram reports where the words sit in the audio stream; the caller stopped talking at start + duration.
+        callerStoppedAt = audioStartedAt + ((payload.start ?? 0) + (payload.duration ?? 0)) * 1000;
+      }
     }
+    if (payload.speech_final) endTurn();
   });
+  dg.on('UtteranceEnd', endTurn);
   dg.on('error', (error: unknown) => console.error('Deepgram error', error));
 
   // Once per call, after any turn still in progress has replied: save metrics, the summary, and queue the owner email.

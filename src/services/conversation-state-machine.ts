@@ -140,6 +140,11 @@ export function applyConversationTurn(
   proposal: ConversationTurnProposal = {}
 ): { state: ConversationState; facts: ConversationFacts; missingFields: string[] } {
   const incoming = { ...proposal.extractedFacts };
+  // A call back is not an appointment, even when the model files it as one.
+  if (incoming.appointmentPreference && /call ?back/i.test(incoming.appointmentPreference)) {
+    incoming.callbackPreference ??= incoming.appointmentPreference;
+    delete incoming.appointmentPreference;
+  }
   // A yes or no to the caller ID offer decides the phone number here, so the AI never has to copy it.
   const offeredCallerId = facts.callerId ?? incoming.callerId;
   if (offeredCallerId && nextQuestion(currentState, { ...facts, callerId: offeredCallerId }) === callerIdQuestion(offeredCallerId)) {

@@ -184,6 +184,7 @@ const SYSTEM_PROMPT = 'Make one conservative structured turn decision from the c
   + 'Extract facts from this transcript only. Classify serviceCategory yourself (for example plumbing, HVAC, electrical, roofing) from the problem the caller describes. '
   + 'When call context is given, nextQuestion must ask for the first item in stillNeeded that this transcript does not answer, '
   + 'and must never ask again for anything in knownFacts. Ask one short, friendly question in plain words, never using field names. '
+  + 'Set callbackPreference when the caller wants someone to call them back (with any time they give); set appointmentPreference only when they want a visit booked. Never set both from the same words. '
   + 'Set confirmed to true only if the caller explicitly says yes to agentAsked (such as the proposed next step or the number offered), false if they say no, otherwise null.';
 
 export function buildTurnMessages(transcript: string, context?: TurnContext) {
@@ -227,7 +228,7 @@ export function createOpenAI(apiKey: string, model: string) {
       return {
         payload,
         model: completion.model,
-        promptVersion: 'voice-turn-v4',
+        promptVersion: 'voice-turn-v5',
         latencyMs: Date.now() - startedAt,
         inputTokens: completion.usage?.prompt_tokens,
         outputTokens: completion.usage?.completion_tokens
@@ -238,7 +239,7 @@ export function createOpenAI(apiKey: string, model: string) {
       return {
         payload: conservativeTurnFallback(),
         model,
-        promptVersion: error instanceof MalformedTurnDecisionError ? 'voice-turn-v4-fallback' : 'voice-turn-v4-error',
+        promptVersion: error instanceof MalformedTurnDecisionError ? 'voice-turn-v5-fallback' : 'voice-turn-v5-error',
         latencyMs: Date.now() - startedAt
       };
     }
