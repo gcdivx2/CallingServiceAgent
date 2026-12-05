@@ -27,6 +27,8 @@ Tracks progress against the slice plan in `design/project-design.md` section 8.
 3. A leading "I" was dropped once ("Smell gas in the basement") even with the greeting first; watch for it in real calls.
 4. The `assess_urgency` step never asks anything: OpenAI must return an urgency every turn (default `normal`), so urgency is always filled from the first turn.
 
+Also fixed 2026-12-04: a caller's sentence split at short pauses ("Yes." / "That's the best number.") became two turns, and the agent talked over the second half. Turns now end on Deepgram's end of speech (500 ms of silence, `endpointing`), with the 1 s utterance end as a backup; a 6-line fake call now gives 6 turns and no interruptions, with replies 1.3-2.0 s. A call back the AI filed as an appointment is moved to the callback field (prompt voice-turn-v5 plus a state machine check).
+
 Also fixed 2026-12-04: the AI no longer sees the caller ID fact. It had copied it as the caller's phone number when they only gave their name, which skipped the number offer.
 
 Also fixed 2026-12-04: the Make event now carries the caller's and the business's numbers (`from`, `to`); the inbound webhook passes them to the media stream as stream parameters.
