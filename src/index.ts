@@ -19,6 +19,7 @@ import {
 } from './services/conversation-capture.js';
 import { buildCallSummary } from './services/call-summary.js';
 import { createEmailSender, finishCall, startOutboxWorker } from './services/outbox.js';
+import { createCallTransfer } from './services/transfer.js';
 import type { VoiceEvent } from './types/events.js';
 import { ConversationStateManager, getRemainingFields, nextQuestion, isUsNumber, FIXED_QUESTIONS, type ConversationFacts, type PersistedConversationState } from './services/conversation-state-machine.js';
 import type { TurnContext } from './services/openai.js';
@@ -63,14 +64,23 @@ const tts = createTts(config.deepgramApiKey);
 
 // shortcut: fixed wording for every company, move to company settings in Slice 2.
 const GREETING = "Hi, thanks for calling. I'm an automated assistant. How can I help you today?";
-// Only says what the system actually does today: owner alerts are not built yet (Slice 1 step 7).
-const EMERGENCY_MESSAGE = 'This sounds like it could be an emergency. If anyone is in danger, or you smell gas, '
-  + 'please leave the building now and call 911. I have marked this call as urgent.';
+// Only says what the system actually does: with transfer set up it connects the caller, otherwise it marks the call.
+const EMERGENCY_ADVICE = 'This sounds like it could be an emergency. If anyone is in danger, or you smell gas, '
+  + 'please leave the building now and call 911.';
+const EMERGENCY_MESSAGE = `${EMERGENCY_ADVICE} I have marked this call as urgent.`;
+const EMERGENCY_TRANSFER_MESSAGE = `${EMERGENCY_ADVICE} I'm connecting you to someone now.`;
+const HUMAN_TRANSFER_MESSAGE = "Of course. I'm connecting you to someone now.";
+const TRANSFER_FAILED_MESSAGE = "I couldn't reach anyone just now. Can I get your name and the best number to reach you?";
 // Pre-synthesized, so it still plays when synthesizing a new line fails. Asking again re-runs the turn.
 const SPEECH_FAILED_MESSAGE = "Sorry, I'm having a little trouble on my end. Could you say that once more?";
 const HUMAN_REQUEST_MESSAGE = "I've noted that you'd like to speak with a person. Can I get your name and the best number to reach you?";
 // Synthesize the fixed lines at startup so callers don't wait for them.
-for (const line of [GREETING, EMERGENCY_MESSAGE, HUMAN_REQUEST_MESSAGE, SPEECH_FAILED_MESSAGE, ...FIXED_QUESTIONS]) {
+const transferCall = config.twilioAccountSid && config.twilioAuthToken && config.transferPhone
+  ? createCallTransfer(config.twilioAccountSid, config.twilioAuthToken, config.transferPhone)
+  : undefined;
+if (!transferCall) console.warn('Call transfer is off (needs TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and TRANSFER_PHONE): escalated calls only take details.');
+const TRANSFER_LINES = transferCall ? [EMERGENCY_TRANSFER_MESSAGE, HUMAN_TRANSFER_MESSAGE, TRANSFER_FAILED_MESSAGE] : [];
+for (const line of [GREETING, EMERGENCY_MESSAGE, HUMAN_REQUEST_MESSAGE, SPEECH_FAILED_MESSAGE, ...TRANSFER_LINES, ...FIXED_QUESTIONS]) {
   tts(line).catch(error => console.error('Failed to pre-synthesize agent line', error));
 }
 
@@ -108,12 +118,42 @@ wss.on('connection', (twilioSocket: WebSocket) => {
   let utteranceCount = 0;
   // Marks sent but not yet echoed by Twilio: while any remain, the caller is still hearing the agent.
   const unheardMarks = new Set<string>();
+  const heardWaiters: (() => void)[] = [];
+  const wakeIfAllHeard = () => {
+    if (unheardMarks.size === 0) heardWaiters.splice(0).forEach(resolve => resolve());
+  };
+  // Resolves once the caller has heard everything sent (or barged in), or after maxMs if Twilio never echoes.
+  const waitUntilHeard = (maxMs = 20_000) => unheardMarks.size === 0
+    ? Promise.resolve()
+    : new Promise<void>(resolve => {
+      heardWaiters.push(resolve);
+      setTimeout(resolve, maxMs);
+    });
+
+  // Hands the call to a person once they've heard why; if Twilio refuses, the agent goes back to taking details.
+  let transferredTo: string | undefined;
+  let transfer: Promise<void> = Promise.resolve();
+  function transferToPerson() {
+    transfer = transfer.then(async () => {
+      if (!transferCall || transferredTo) return;
+      await waitUntilHeard();
+      try {
+        await transferCall(callSid);
+        transferredTo = config.transferPhone;
+        console.log(`Call ${callSid} transferred to the owner's phone`);
+      } catch (error) {
+        console.error('Call transfer failed', error);
+        await speak(TRANSFER_FAILED_MESSAGE);
+      }
+    });
+  }
 
   // Barge-in: when the caller starts talking over the agent, tell Twilio to drop the queued speech.
   function stopSpeaking() {
     if (unheardMarks.size === 0 || !streamSid || twilioSocket.readyState !== twilioSocket.OPEN) return;
     twilioSocket.send(JSON.stringify({ event: 'clear', streamSid }));
     unheardMarks.clear();
+    wakeIfAllHeard();
     metrics.interruptions += 1;
     console.log('Caller talked over the agent; stopped playback');
   }
@@ -187,9 +227,13 @@ wss.on('connection', (twilioSocket: WebSocket) => {
         try {
           const current = await conversationStateManager.load(callSid);
           if (current) {
+            // The caller ID stays out of the AI's view, or it copies it as the phone number before the caller agrees.
+            const knownFacts = { ...current.facts };
+            delete knownFacts.callerId;
+            delete knownFacts.callerIdDeclined;
             context = {
               state: current.state,
-              knownFacts: current.facts,
+              knownFacts,
               stillNeeded: getRemainingFields(current.state, current.facts),
               agentAsked: nextQuestion(current.state, current.facts)
             };
@@ -263,14 +307,16 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       const justEscalated = updated?.state === 'escalated' && context?.state !== 'escalated';
       const misunderstood = /-(fallback|error)$/.test(extraction.promptVersion);
       let reply: string | undefined;
-      if (hazard && (justEscalated || !updated)) reply = EMERGENCY_MESSAGE;
-      else if (justEscalated) reply = HUMAN_REQUEST_MESSAGE;
+      if (hazard && (justEscalated || !updated)) reply = transferCall ? EMERGENCY_TRANSFER_MESSAGE : EMERGENCY_MESSAGE;
+      else if (justEscalated) reply = transferCall ? HUMAN_TRANSFER_MESSAGE : HUMAN_REQUEST_MESSAGE;
       else if (!updated || misunderstood) reply = extraction.payload.nextQuestion;
       else if (!(updated.state === 'completed' && context?.state === 'completed')) reply = nextQuestion(updated.state, updated.facts);
       if (reply) {
         // Response time is what the caller feels: from when they stopped talking to when the reply goes out.
         const turn = turnSequence;
-        void speak(reply).then(sentAt => {
+        const spoken = speak(reply);
+        if (reply === EMERGENCY_TRANSFER_MESSAGE || reply === HUMAN_TRANSFER_MESSAGE) void spoken.then(transferToPerson);
+        void spoken.then(sentAt => {
           if (!sentAt) return;
           metrics.responseMs.push(sentAt - callerStoppedAt);
           const stt = metrics.speechToTextMs.at(-1);
@@ -342,7 +388,7 @@ wss.on('connection', (twilioSocket: WebSocket) => {
     if (callEnded || !callSid) return;
     callEnded = true;
     const endedAt = Date.now();
-    void Promise.all([turnQueue, speechQueue]).then(async () => {
+    void Promise.all([turnQueue, speechQueue, transfer]).then(async () => {
       const callMetrics = summarizeCallMetrics(metrics, endedAt);
       console.log(`Call ${callSid} metrics: ${JSON.stringify(callMetrics)}`);
       if (!database) return;
@@ -353,7 +399,8 @@ wss.on('connection', (twilioSocket: WebSocket) => {
         from,
         state: state?.state,
         facts: state?.facts,
-        missingFields: state ? getRemainingFields(state.state, state.facts) : []
+        missingFields: state ? getRemainingFields(state.state, state.facts) : [],
+        transferredTo
       });
       console.log(`Call ${callSid} summary:\n${summary.text}`);
       await finishCall(database, callSid, summary, config.ownerEmail);
@@ -407,6 +454,7 @@ wss.on('connection', (twilioSocket: WebSocket) => {
       else if (earlyAudio.length < 500) earlyAudio.push(chunk);
     } else if (message.event === 'mark') {
       if (message.mark?.name) unheardMarks.delete(message.mark.name);
+      wakeIfAllHeard();
       console.log(`Caller heard ${message.mark?.name ?? 'an utterance'}`);
     } else if (message.event === 'stop') {
       dg.finish();
