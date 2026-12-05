@@ -4,21 +4,14 @@ import {
   ConversationStateManager,
   getMissingConversationFields,
   getRemainingFields,
-  InvalidConversationTransitionError,
   mergeConversationFacts,
-  nextQuestion,
-  validateConversationTransition
+  nextQuestion
 } from '../src/services/conversation-state-machine.js';
 
 describe('ConversationStateMachine', () => {
   it('starts at greeted and advances deterministically', () => {
     const result = applyConversationTurn('greeted', {});
     expect(result.state).toBe('identify_service');
-  });
-
-  it('rejects skipped transitions', () => {
-    expect(() => validateConversationTransition('greeted', 'confirm_action'))
-      .toThrow(InvalidConversationTransitionError);
   });
 
   it('does not skip incomplete required facts', () => {

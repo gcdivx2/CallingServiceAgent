@@ -48,35 +48,10 @@ export type PersistedConversationState = {
   model: string | null;
 };
 
-export class InvalidConversationTransitionError extends Error {
-  constructor(current: ConversationState, next: ConversationState) {
-    super(`Invalid conversation state transition: ${current} -> ${next}`);
-    this.name = 'InvalidConversationTransitionError';
-  }
-}
-
 const TERMINAL_STATES = new Set<ConversationState>(['completed', 'escalated']);
-
-const ALLOWED_TRANSITIONS: Record<ConversationState, ReadonlySet<ConversationState>> = {
-  greeted: new Set(['identify_service', 'escalated']),
-  identify_service: new Set(['identify_location', 'escalated']),
-  identify_location: new Set(['collect_caller_details', 'escalated']),
-  collect_caller_details: new Set(['assess_urgency', 'escalated']),
-  assess_urgency: new Set(['offer_next_step', 'escalated']),
-  offer_next_step: new Set(['confirm_action', 'escalated']),
-  confirm_action: new Set(['completed', 'escalated']),
-  completed: new Set(),
-  escalated: new Set()
-};
 
 export function isConversationState(value: unknown): value is ConversationState {
   return typeof value === 'string' && (CONVERSATION_STATES as readonly string[]).includes(value);
-}
-
-export function validateConversationTransition(current: ConversationState, next: ConversationState): void {
-  if (!ALLOWED_TRANSITIONS[current].has(next)) {
-    throw new InvalidConversationTransitionError(current, next);
-  }
 }
 
 const URGENCY_RANK: Record<string, number> = { low: 0, normal: 1, high: 2, critical: 3 };
