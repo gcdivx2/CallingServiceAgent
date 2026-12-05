@@ -197,7 +197,8 @@ export function buildTurnMessages(transcript: string, context?: TurnContext) {
 }
 
 export function createOpenAI(apiKey: string, model: string) {
-  const client = new OpenAI({ apiKey });
+  // The SDK default is 10 minutes plus 2 retries: on a live call, give up after 4 s and ask the caller to repeat.
+  const client = new OpenAI({ apiKey, timeout: 4000, maxRetries: 0 });
 
   return async (transcript: string, context?: TurnContext): Promise<TurnDecisionResult> => {
     const startedAt = Date.now();
