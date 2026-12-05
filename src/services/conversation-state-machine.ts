@@ -32,7 +32,6 @@ export type ConversationFacts = Record<string, unknown> & {
 export type ConversationTurnProposal = {
   suggestedState?: ConversationState;
   extractedFacts?: ConversationFacts;
-  nextQuestion?: string;
   awaitingField?: string;
 };
 
@@ -315,11 +314,10 @@ export class ConversationStateManager {
           SET state = $2,
               facts = $3::jsonb,
               missing_fields = $4,
-              last_agent_question = COALESCE($5, cs.last_agent_question),
-              awaiting_field = $6,
+              awaiting_field = $5,
               turn_count = cs.turn_count + 1,
-              prompt_version = $7,
-              model = COALESCE($8, cs.model),
+              prompt_version = $6,
+              model = COALESCE($7, cs.model),
               updated_at = now()
           FROM calls c
           WHERE cs.call_id = c.id AND c.twilio_call_sid = $1
@@ -331,7 +329,6 @@ export class ConversationStateManager {
           applied.state,
           JSON.stringify(applied.facts),
           applied.missingFields,
-          proposal.nextQuestion ?? null,
           proposal.awaitingField ?? null,
           promptVersion,
           model ?? null
@@ -360,6 +357,14 @@ export class ConversationStateManager {
         client.release();
       }
     });
+  }
+
+  // Saved after the reply is chosen, so it is what the caller heard, not the AI's suggested question.
+  async saveAgentQuestion(callSid: string, question: string) {
+    await this.database.query(`
+      UPDATE conversation_states cs SET last_agent_question = $2, updated_at = now()
+      FROM calls c WHERE cs.call_id = c.id AND c.twilio_call_sid = $1
+    `, [callSid, question]);
   }
 
   private async serialize<T>(callSid: string, operation: () => Promise<T>): Promise<T> {
