@@ -10,7 +10,7 @@ Tracks progress against the slice plan in `design/project-design.md` section 8.
 
 ## Slice 1 progress
 
-- [ ] (partial) 1. Setup: local PostgreSQL 18 and Node 26 done, server starts; Twilio signature validation done (webhook signature plus a per-call media stream token, required when `NODE_ENV=production`); still to do: Twilio number, tunnel, Twilio fallback URL, A2P 10DLC registration submitted
+- [ ] (partial) 1. Setup: local PostgreSQL 18 and Node 26 done, server starts; Twilio signature validation done (webhook signature plus a per-call media stream token; `TWILIO_AUTH_TOKEN` is always required); still to do: Twilio number, tunnel, Twilio fallback URL, A2P 10DLC registration submitted
 - [x] 2. Stream connects: call row on start, stop and close handled
 - [x] 3. Hearing: Deepgram Nova-2 streaming, final transcripts stored as turns (endpointing not yet tuned)
 - [x] 4. Speaking: Deepgram Aura greeting, questions and emergency message over the WebSocket, mark events, pre-synthesized fixed lines, barge-in (Twilio `clear` when the caller talks over the agent, also mid-stream), streaming TTS (audio is sent as Deepgram produces it), and a pre-synthesized "say that once more" line when synthesizing a reply fails.

@@ -24,10 +24,6 @@ import type { VoiceEvent } from './types/events.js';
 import { ConversationStateManager, getRemainingFields, nextQuestion, isUsNumber, FIXED_QUESTIONS, type ConversationFacts, type PersistedConversationState } from './services/conversation-state-machine.js';
 import type { TurnContext } from './services/openai.js';
 
-if (!config.twilioAuthToken) {
-  console.warn('TWILIO_AUTH_TOKEN is not set: Twilio requests are NOT verified. Use this only for local development.');
-}
-
 const app = express();
 const database = createDatabasePool(config.databaseUrl);
 app.use(express.urlencoded({ extended: false }));
@@ -75,10 +71,10 @@ const TRANSFER_FAILED_MESSAGE = "I couldn't reach anyone just now. Can I get you
 const SPEECH_FAILED_MESSAGE = "Sorry, I'm having a little trouble on my end. Could you say that once more?";
 const HUMAN_REQUEST_MESSAGE = "I've noted that you'd like to speak with a person. Can I get your name and the best number to reach you?";
 // Synthesize the fixed lines at startup so callers don't wait for them.
-const transferCall = config.twilioAccountSid && config.twilioAuthToken && config.transferPhone
+const transferCall = config.twilioAccountSid && config.transferPhone
   ? createCallTransfer(config.twilioAccountSid, config.twilioAuthToken, config.transferPhone)
   : undefined;
-if (!transferCall) console.warn('Call transfer is off (needs TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and TRANSFER_PHONE): escalated calls only take details.');
+if (!transferCall) console.warn('Call transfer is off (needs TWILIO_ACCOUNT_SID and TRANSFER_PHONE): escalated calls only take details.');
 const TRANSFER_LINES = transferCall ? [EMERGENCY_TRANSFER_MESSAGE, HUMAN_TRANSFER_MESSAGE, TRANSFER_FAILED_MESSAGE] : [];
 for (const line of [GREETING, EMERGENCY_MESSAGE, HUMAN_REQUEST_MESSAGE, SPEECH_FAILED_MESSAGE, ...TRANSFER_LINES, ...FIXED_QUESTIONS]) {
   tts(line).catch(error => console.error('Failed to pre-synthesize agent line', error));
@@ -440,7 +436,7 @@ wss.on('connection', (twilioSocket: WebSocket) => {
 
     if (message.event === 'start') {
       const startCallSid = message.start?.callSid ?? message.start?.customParameters?.callSid ?? '';
-      if (config.twilioAuthToken && !isValidStreamToken(
+      if (!isValidStreamToken(
         config.twilioAuthToken, startCallSid, message.start?.customParameters?.token
       )) {
         console.warn('Rejected a media stream with a missing or invalid stream token');
