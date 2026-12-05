@@ -157,6 +157,29 @@ describe('ConversationStateMachine', () => {
     expect(visit.facts.appointmentPreference).toBe('Tuesday morning');
   });
 
+  it('reads back the name and address, and reads again after a correction', () => {
+    const facts = {
+      serviceCategory: 'plumbing', problemDescription: 'leak', address: '12 Oak Street', callerName: 'James Smith',
+      callerPhone: '(803) 555-0142', urgency: 'normal' as const, callbackPreference: 'this afternoon'
+    };
+    expect(nextQuestion('confirm_action', facts))
+      .toBe("Just to confirm, I have James Smith at 12 Oak Street, and you'd like a call back this afternoon. Is that right?");
+
+    const no = applyConversationTurn('confirm_action', facts, { extractedFacts: { confirmed: false } });
+    expect(no.state).toBe('confirm_action');
+    expect(nextQuestion(no.state, no.facts)).toBe('Sorry about that. What should I change?');
+
+    const corrected = applyConversationTurn('confirm_action', no.facts, { extractedFacts: { callerName: 'Jane Smith' } });
+    expect(corrected.state).toBe('confirm_action');
+    expect(nextQuestion(corrected.state, corrected.facts)).toContain('I have Jane Smith at 12 Oak Street');
+
+    const correctedInOneGo = applyConversationTurn('confirm_action', facts, { extractedFacts: { confirmed: false, callerName: 'Jane Smith' } });
+    expect(nextQuestion(correctedInOneGo.state, correctedInOneGo.facts)).toContain('I have Jane Smith');
+
+    const yes = applyConversationTurn('confirm_action', corrected.facts, { extractedFacts: { confirmed: true, address: '12 Oak St' } });
+    expect(yes.state).toBe('completed');
+  });
+
   it('never downgrades urgency', () => {
     expect(mergeConversationFacts({ urgency: 'critical' }, { urgency: 'normal' }).urgency).toBe('critical');
     expect(mergeConversationFacts({ urgency: 'normal' }, { urgency: 'critical' }).urgency).toBe('critical');
