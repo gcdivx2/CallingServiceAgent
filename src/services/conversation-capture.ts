@@ -9,18 +9,6 @@ export type CallCapture = {
   status?: string;
 };
 
-export type ExtractionCapture = {
-  callSid: string;
-  eventId: string;
-  transcript: string;
-  payload: Record<string, unknown>;
-  model: string;
-  promptVersion: string;
-  latencyMs: number;
-  inputTokens?: number;
-  outputTokens?: number;
-};
-
 export type TurnDecisionCapture = {
   callSid: string;
   turnSequence: number;
@@ -90,30 +78,6 @@ export async function insertCapturedTurn(
       confidence = EXCLUDED.confidence,
       provider_request_id = COALESCE(EXCLUDED.provider_request_id, call_turns.provider_request_id)
   `, [callSid, text, confidence ?? null, sequence, providerRequestId ?? null]);
-}
-
-export async function insertCapturedExtraction(database: Pool, capture: ExtractionCapture) {
-  await database.query(`
-    INSERT INTO call_events (
-      call_id, event_type, payload, confidence, source,
-      idempotency_key, model, prompt_version, latency_ms,
-      input_tokens, output_tokens
-    )
-    SELECT id, 'extraction', $2, NULL, 'openai', $3,
-           $4, $5, $6, $7, $8
-    FROM calls
-    WHERE twilio_call_sid = $1
-    ON CONFLICT (call_id, idempotency_key) DO NOTHING
-  `, [
-    capture.callSid,
-    JSON.stringify(capture.payload),
-    capture.eventId,
-    capture.model,
-    capture.promptVersion,
-    capture.latencyMs,
-    capture.inputTokens ?? null,
-    capture.outputTokens ?? null
-  ]);
 }
 
 export async function insertCallDecision(database: Pool, capture: TurnDecisionCapture) {
