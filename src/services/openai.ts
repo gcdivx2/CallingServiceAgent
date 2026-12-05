@@ -177,13 +177,14 @@ export type TurnContext = {
   state: string;
   knownFacts: Record<string, unknown>;
   stillNeeded: string[];
+  agentAsked?: string;
 };
 
 const SYSTEM_PROMPT = 'Make one conservative structured turn decision from the caller transcript. Never invent facts. '
   + 'Extract facts from this transcript only. Classify serviceCategory yourself (for example plumbing, HVAC, electrical, roofing) from the problem the caller describes. '
   + 'When call context is given, nextQuestion must ask for the first item in stillNeeded that this transcript does not answer, '
   + 'and must never ask again for anything in knownFacts. Ask one short, friendly question in plain words, never using field names. '
-  + 'Set confirmed to true only if the caller explicitly agrees to the proposed next step, false if they decline it, otherwise null.';
+  + 'Set confirmed to true only if the caller explicitly says yes to agentAsked (such as the proposed next step or the number offered), false if they say no, otherwise null.';
 
 export function buildTurnMessages(transcript: string, context?: TurnContext) {
   return [
@@ -226,7 +227,7 @@ export function createOpenAI(apiKey: string, model: string) {
       return {
         payload,
         model: completion.model,
-        promptVersion: 'voice-turn-v3',
+        promptVersion: 'voice-turn-v4',
         latencyMs: Date.now() - startedAt,
         inputTokens: completion.usage?.prompt_tokens,
         outputTokens: completion.usage?.completion_tokens
@@ -237,7 +238,7 @@ export function createOpenAI(apiKey: string, model: string) {
       return {
         payload: conservativeTurnFallback(),
         model,
-        promptVersion: error instanceof MalformedTurnDecisionError ? 'voice-turn-v3-fallback' : 'voice-turn-v3-error',
+        promptVersion: error instanceof MalformedTurnDecisionError ? 'voice-turn-v4-fallback' : 'voice-turn-v4-error',
         latencyMs: Date.now() - startedAt
       };
     }

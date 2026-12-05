@@ -115,6 +115,36 @@ describe('ConversationStateMachine', () => {
       .toBe("Thank you, I've noted everything.");
   });
 
+  it('offers the caller ID as the phone number and takes a yes as that number', () => {
+    const facts = { serviceCategory: 'plumbing', problemDescription: 'leak', address: '12 Oak Street', callerName: 'Jane', callerId: '+18035550142' };
+    expect(nextQuestion('collect_caller_details', facts))
+      .toBe("Is the number you're calling from, 8 0 3, 5 5 5, 0 1 4 2, the best one to reach you?");
+
+    const yes = applyConversationTurn('collect_caller_details', facts, { extractedFacts: { confirmed: true } });
+    expect(yes.facts.callerPhone).toBe('(803) 555-0142');
+    expect(yes.facts.confirmed).toBeUndefined();
+    expect(yes.state).not.toBe('collect_caller_details');
+
+    const copied = applyConversationTurn('collect_caller_details', facts, { extractedFacts: { confirmed: true, callerPhone: '+18035550142' } });
+    expect(copied.facts.callerPhone).toBe('(803) 555-0142');
+  });
+
+  it('asks for a number when the caller says no, or gives a different one', () => {
+    const facts = { serviceCategory: 'plumbing', problemDescription: 'leak', address: '12 Oak Street', callerName: 'Jane', callerId: '+18035550142' };
+    const no = applyConversationTurn('collect_caller_details', facts, { extractedFacts: { confirmed: false } });
+    expect(no.facts.callerPhone).toBeUndefined();
+    expect(nextQuestion(no.state, no.facts)).toBe("What's the best phone number to reach you?");
+
+    const other = applyConversationTurn('collect_caller_details', facts, { extractedFacts: { confirmed: true, callerPhone: '803 555 9999' } });
+    expect(other.facts.callerPhone).toBe('803 555 9999');
+  });
+
+  it('asks the plain phone question without a US caller ID', () => {
+    const facts = { serviceCategory: 'plumbing', problemDescription: 'leak', address: '12 Oak Street', callerName: 'Jane' };
+    expect(nextQuestion('collect_caller_details', { ...facts, callerId: 'anonymous' })).toBe("What's the best phone number to reach you?");
+    expect(applyConversationTurn('collect_caller_details', facts, { extractedFacts: { confirmed: true } }).facts.callerPhone).toBeUndefined();
+  });
+
   it('never downgrades urgency', () => {
     expect(mergeConversationFacts({ urgency: 'critical' }, { urgency: 'normal' }).urgency).toBe('critical');
     expect(mergeConversationFacts({ urgency: 'normal' }, { urgency: 'critical' }).urgency).toBe('critical');

@@ -20,7 +20,7 @@ import {
 import { buildCallSummary } from './services/call-summary.js';
 import { createEmailSender, finishCall, startOutboxWorker } from './services/outbox.js';
 import type { VoiceEvent } from './types/events.js';
-import { ConversationStateManager, getRemainingFields, nextQuestion, FIXED_QUESTIONS, type ConversationFacts, type PersistedConversationState } from './services/conversation-state-machine.js';
+import { ConversationStateManager, getRemainingFields, nextQuestion, isUsNumber, FIXED_QUESTIONS, type ConversationFacts, type PersistedConversationState } from './services/conversation-state-machine.js';
 import type { TurnContext } from './services/openai.js';
 
 if (!config.twilioAuthToken) {
@@ -187,7 +187,12 @@ wss.on('connection', (twilioSocket: WebSocket) => {
         try {
           const current = await conversationStateManager.load(callSid);
           if (current) {
-            context = { state: current.state, knownFacts: current.facts, stillNeeded: getRemainingFields(current.state, current.facts) };
+            context = {
+              state: current.state,
+              knownFacts: current.facts,
+              stillNeeded: getRemainingFields(current.state, current.facts),
+              agentAsked: nextQuestion(current.state, current.facts)
+            };
           }
         } catch (error) {
           console.error('Failed to load conversation state for the turn prompt', error);
@@ -236,6 +241,7 @@ wss.on('connection', (twilioSocket: WebSocket) => {
           if (facts.humanAssistanceRequested) extractedFacts.humanAssistanceRequested = true;
           if (facts.confirmed !== null) extractedFacts.confirmed = facts.confirmed;
           extractedFacts.urgency = extraction.payload.urgency;
+          if (isUsNumber(from)) extractedFacts.callerId = from;
           if (hazard) {
             extractedFacts.hazard = hazard;
             extractedFacts.urgency = 'critical';
