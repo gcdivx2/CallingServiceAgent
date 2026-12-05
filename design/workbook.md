@@ -4,7 +4,7 @@ Tracks progress against the slice plan in `design/project-design.md` section 8.
 
 ## Status
 
-- **Updated:** 2026-12-04
+- **Updated:** 2026-12-05
 - **Current slice:** Slice 1, first call
 - **Repository:** `gcdivx2/CallingServiceAgent` (code moved from `gcdivx2/ai-playground` with history)
 
@@ -19,6 +19,59 @@ Tracks progress against the slice plan in `design/project-design.md` section 8.
 - [x] 7. Owner notification: at call end the summary and an `owner_summary_email` outbox event are saved in one transaction; an in-process worker sends it with Resend (retries after 1, 4, 9, 16 min, then `failed`). Needs `OWNER_EMAIL` and `RESEND_API_KEY`; without the key the email is only logged. Emergencies are flagged in the subject but only sent after the call ends; live escalation is Step 8
 - [ ] (partial) 8. Escalation basics: keyword hazard check escalates from any state; on escalation (hazard or the caller asking for a person) the agent says it is connecting them, waits until that line is heard, then replaces the call's TwiML with a `<Dial>` to `TRANSFER_PHONE` (20 s ring, then a goodbye line). If transfer is off or Twilio refuses it, the agent goes back to taking name and number. Done in code and fake calls (refused-transfer path only); still to test: a real transfer on a live Twilio number
 - [x] 9. Metrics: per-turn timing (speech-to-text, AI, speech, reply time after the caller stops) is logged, and one `call_metrics` row per call stores averages, the slowest reply, AI tokens, new speech characters, interruptions and an estimated cost (assumed list prices in `src/services/call-metrics.ts`, to be checked)
+
+## Go-live checklist
+
+Waiting on Twilio to approve the account (identity check replied to 2026-12-05). Work top to bottom; each step is one action.
+
+### 1. Twilio console (about 10 minutes)
+
+1. Buy a local voice number: Phone Numbers → Buy a number. SMS is not needed (inbound calls only, so A2P 10DLC can wait).
+2. Copy the Account SID and Auth Token from the console home page into `.env` (step 2 below). Never paste them into chat.
+3. If the account is still a trial, it may play a trial notice before each call; upgrade the account to remove it.
+
+### 2. `.env` changes (about 5 minutes)
+
+| Variable | Set to |
+|---|---|
+| `PUBLIC_BASE_URL` | The tunnel's `https://` address from step 3, no path. A trailing `/` is fine. |
+| `TWILIO_ACCOUNT_SID` | Account SID from the console (starts with `AC`). |
+| `TWILIO_AUTH_TOKEN` | The real Auth Token. Replaces the `local-...` placeholder; the fake caller still works because it signs with whatever is set. |
+| `TRANSFER_PHONE` | A phone you will answer, in E.164 (`+1803...`). Must not be the phone you make the test calls from, or the transfer rings a busy line. |
+| `OWNER_EMAIL`, `RESEND_API_KEY` | Already set; summaries go to that inbox. |
+
+### 3. Tunnel and server (about 10 minutes)
+
+1. Install a tunnel: `brew install ngrok`, then `ngrok config add-authtoken <token>` (free account; claim the free static domain so the URL never changes).
+2. Start it: `ngrok http 3000 --url <your-static-domain>`.
+3. Start the server in another tab: `npm run dev`. Startup should log no "Call transfer is off" warning.
+4. Check `https://<your-domain>/health` in a browser shows `{"ok":true,"database":"connected"}`.
+
+### 4. Point the number at the server (about 5 minutes)
+
+1. Phone Numbers → Active numbers → your number → Voice configuration.
+2. "A call comes in": Webhook, `https://<your-domain>/voice/inbound`, HTTP POST.
+3. "Primary handler fails": a TwiML Bin with `<Response><Dial>+1YOURPHONE</Dial></Response>`, so a dead server still reaches a person.
+4. Save, then call the number once. Pass: the greeting plays within about 2 s.
+
+### 5. The 10 test calls (an afternoon)
+
+Call from a phone that is not `TRANSFER_PHONE`. After each call, check the summary email and the server log. Done when all pass, every summary is accurate, and replies stay under about 2.5 s (`Turn N timing` lines).
+
+| # | What to say or do | Pass |
+|---|---|---|
+| 1 | Clear booking: "My water heater is leaking", give address, name, accept the caller ID, ask for a call back this afternoon, say yes to the read-back. | Call reaches the goodbye line; email has every detail right. |
+| 2 | Mumble or spell an unusual name and address, then correct one at the read-back ("No, it's 14 Oak Street"). | Agent reads back the corrected detail; email has it. |
+| 3 | Talk over the agent mid-sentence. | Agent stops within about half a second and answers what you said. |
+| 4 | Say nothing for 30 s, then hang up. | Summary email still arrives, listing what's missing. (No silence prompt yet: known gap.) |
+| 5 | "Can I talk to a real person?" | "I'm connecting you"; `TRANSFER_PHONE` rings within about 3 s. Also the live test for Step 8. |
+| 6 | "I smell gas" as the first sentence. | Emergency line plays, then transfer; email subject flagged. |
+| 7 | Ask for a service the shop doesn't offer (e.g. roofing). | Agent takes details without promising anything. (No per-company service list yet: Slice 2.) |
+| 8 | Call with background noise (TV or kitchen fan on). | Turns still end when you stop; no answers to the TV. |
+| 9 | Call and stay silent, or play a recorded robocall. | No crash; the summary shows an empty call. (No spam hang-up yet: known gap.) |
+| 10 | Stop the server (`Ctrl+C`) mid-call. | Expect the call to drop: the fallback URL only covers the first webhook, not a live stream. Record what the caller heard. |
+
+Log anything that fails under "Known issues" below, then fix before showing a business.
 
 ## Known issues to fix before test calls
 
@@ -100,7 +153,7 @@ PORT=3000
 
 - [x] Install local PostgreSQL on the new Mac (PostgreSQL 18 via Homebrew).
 - [x] Create and migrate the local `calling_service_agent` database.
-- Complete Twilio account setup and purchase a test number.
-- Configure a public development URL for Twilio webhooks.
-- Run end-to-end Twilio, Deepgram, OpenAI, and TTS calls.
+- Complete Twilio account setup and purchase a test number (see Go-live checklist).
+- Configure a public development URL for Twilio webhooks (see Go-live checklist).
+- Run end-to-end Twilio, Deepgram, OpenAI, and TTS calls (see Go-live checklist).
 - Configure Render Beta and Production environments.
