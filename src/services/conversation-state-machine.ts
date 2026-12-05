@@ -25,6 +25,8 @@ export type ConversationFacts = Record<string, unknown> & {
   appointmentPreference?: string;
   humanAssistanceRequested?: boolean;
   confirmed?: boolean;
+  callerId?: string; // Twilio caller ID, offered back to the caller as their callback number
+  callerIdDeclined?: boolean;
 };
 
 export type ConversationTurnProposal = {
@@ -138,7 +140,15 @@ export function applyConversationTurn(
   proposal: ConversationTurnProposal = {}
 ): { state: ConversationState; facts: ConversationFacts; missingFields: string[] } {
   const incoming = { ...proposal.extractedFacts };
-  // A "yes" only counts as confirmation when the agent is asking for it.
+  // A yes or no to the caller ID offer decides the phone number here, so the AI never has to copy it.
+  const offeredCallerId = facts.callerId ?? incoming.callerId;
+  if (offeredCallerId && nextQuestion(currentState, { ...facts, callerId: offeredCallerId }) === callerIdQuestion(offeredCallerId)) {
+    // The AI sometimes copies the caller ID itself; store it the same way either way.
+    const sameNumber = incoming.callerPhone?.replace(/\D/g, '').slice(-10) === offeredCallerId.slice(2);
+    if ((incoming.confirmed === true && !incoming.callerPhone) || sameNumber) incoming.callerPhone = formatUsNumber(offeredCallerId);
+    else if (incoming.confirmed === false && !incoming.callerPhone) incoming.callerIdDeclined = true;
+  }
+  // A "yes" only counts as confirmation of the next step when the agent is asking for it.
   if (currentState !== 'confirm_action') delete incoming.confirmed;
   const mergedFacts = mergeConversationFacts(facts, incoming);
 
@@ -174,11 +184,29 @@ const ALL_NOTED = "Thank you, I've noted everything.";
 
 export const FIXED_QUESTIONS = [...Object.values(QUESTIONS), "Can you tell me what's going on?", CLOSING, ALL_NOTED];
 
+// shortcut: US numbers only (+1 and 10 digits); others, and blocked caller IDs, get the plain phone question.
+export function isUsNumber(value: string | undefined): value is string {
+  return /^\+1\d{10}$/.test(value ?? '');
+}
+
+const formatUsNumber = (e164: string) => `(${e164.slice(2, 5)}) ${e164.slice(5, 8)}-${e164.slice(8)}`;
+
+// Digits one by one, so the voice reads "eight zero three" rather than "eight hundred three".
+export function callerIdQuestion(e164: string): string {
+  const digits = (part: string) => part.split('').join(' ');
+  return `Is the number you're calling from, ${digits(e164.slice(2, 5))}, ${digits(e164.slice(5, 8))}, ${digits(e164.slice(8))}, the best one to reach you?`;
+}
+
+function phoneQuestion(facts: ConversationFacts): string {
+  return isUsNumber(facts.callerId) && !facts.callerIdDeclined ? callerIdQuestion(facts.callerId) : QUESTIONS.callerPhone;
+}
+
 export function nextQuestion(state: ConversationState, facts: ConversationFacts): string {
   if (state === 'completed') return CLOSING;
   if (state === 'escalated') {
     // Keep collecting the details someone will need to reach the caller.
     const missing = (['callerName', 'callerPhone', 'address'] as const).find(field => !facts[field]);
+    if (missing === 'callerPhone') return phoneQuestion(facts);
     return missing ? QUESTIONS[missing] : ALL_NOTED;
   }
   const missing = getMissingConversationFields(state, facts);
@@ -189,6 +217,7 @@ export function nextQuestion(state: ConversationState, facts: ConversationFacts)
     const choice = facts.appointmentPreference ? `an appointment ${facts.appointmentPreference}` : `a call back ${facts.callbackPreference}`;
     return `Just to confirm, you'd like ${choice}. Is that right?`;
   }
+  if (missing[0] === 'callerPhone') return phoneQuestion(facts);
   return QUESTIONS[missing[0]] ?? "Is there anything else I can help with?";
 }
 
