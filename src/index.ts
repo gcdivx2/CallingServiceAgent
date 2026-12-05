@@ -22,6 +22,7 @@ import { createEmailSender, finishCall, startOutboxWorker } from './services/out
 import { createCallTransfer } from './services/transfer.js';
 import type { VoiceEvent } from './types/events.js';
 import { ConversationStateManager, getRemainingFields, nextQuestion, isUsNumber, FIXED_QUESTIONS, type ConversationFacts, type PersistedConversationState } from './services/conversation-state-machine.js';
+import { chooseReply, EMERGENCY_MESSAGE, EMERGENCY_TRANSFER_MESSAGE, HUMAN_REQUEST_MESSAGE, HUMAN_TRANSFER_MESSAGE } from './services/reply.js';
 import type { TurnContext } from './services/openai.js';
 
 const app = express();
@@ -60,16 +61,9 @@ const tts = createTts(config.deepgramApiKey);
 
 // shortcut: fixed wording for every company, move to company settings in Slice 2.
 const GREETING = "Hi, thanks for calling. I'm an automated assistant. How can I help you today?";
-// Only says what the system actually does: with transfer set up it connects the caller, otherwise it marks the call.
-const EMERGENCY_ADVICE = 'This sounds like it could be an emergency. If anyone is in danger, or you smell gas, '
-  + 'please leave the building now and call 911.';
-const EMERGENCY_MESSAGE = `${EMERGENCY_ADVICE} I have marked this call as urgent.`;
-const EMERGENCY_TRANSFER_MESSAGE = `${EMERGENCY_ADVICE} I'm connecting you to someone now.`;
-const HUMAN_TRANSFER_MESSAGE = "Of course. I'm connecting you to someone now.";
 const TRANSFER_FAILED_MESSAGE = "I couldn't reach anyone just now. Can I get your name and the best number to reach you?";
 // Pre-synthesized, so it still plays when synthesizing a new line fails. Asking again re-runs the turn.
 const SPEECH_FAILED_MESSAGE = "Sorry, I'm having a little trouble on my end. Could you say that once more?";
-const HUMAN_REQUEST_MESSAGE = "I've noted that you'd like to speak with a person. Can I get your name and the best number to reach you?";
 // Speech-to-text dropped mid-call: the agent can no longer hear, so it hands over or hangs up instead of asking questions.
 const CANT_HEAR_TRANSFER_MESSAGE = "Sorry, I'm having trouble hearing you. Let me connect you to someone.";
 const CANT_HEAR_GOODBYE_MESSAGE = "Sorry, I'm having trouble hearing you right now. Someone will call you back shortly. Goodbye.";
@@ -309,17 +303,16 @@ wss.on('connection', (twilioSocket: WebSocket) => {
         }
       }
 
-      // The state machine picks the next question; the model's own question is only used to ask the
-      // caller to repeat when it couldn't understand them, or when there is no database.
-      const justEscalated = updated?.state === 'escalated' && context?.state !== 'escalated';
-      const misunderstood = /-(fallback|error)$/.test(extraction.promptVersion);
-      let reply: string | undefined;
-      if (hazard && !emergencyAnnounced) {
-        emergencyAnnounced = true;
-        reply = transferCall ? EMERGENCY_TRANSFER_MESSAGE : EMERGENCY_MESSAGE;
-      } else if (justEscalated) reply = transferCall ? HUMAN_TRANSFER_MESSAGE : HUMAN_REQUEST_MESSAGE;
-      else if (!updated || misunderstood) reply = extraction.payload.nextQuestion;
-      else if (!(updated.state === 'completed' && context?.state === 'completed')) reply = nextQuestion(updated.state, updated.facts);
+      const reply = chooseReply({
+        hazard: Boolean(hazard),
+        emergencyAnnounced,
+        canTransfer: Boolean(transferCall),
+        stateBefore: context?.state,
+        updated,
+        promptVersion: extraction.promptVersion,
+        aiQuestion: extraction.payload.nextQuestion
+      });
+      if (reply === EMERGENCY_MESSAGE || reply === EMERGENCY_TRANSFER_MESSAGE) emergencyAnnounced = true;
       if (reply) {
         // Response time is what the caller feels: from when they stopped talking to when the reply goes out.
         const turn = turnSequence;

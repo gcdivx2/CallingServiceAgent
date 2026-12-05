@@ -33,6 +33,8 @@ Also fixed 2026-12-05 (repo audit 6 and 7): speech synthesis, the Make post and 
 
 Also fixed 2026-12-05 (repo audit 9 and 10): removed unused code (`insertCapturedExtraction`, `validateConversationTransition`). `conversation_states.last_agent_question` now holds what the agent actually said (saved after the reply is chosen), not the AI's suggested question, which the agent usually doesn't speak.
 
+Also 2026-12-05 (repo audit 8): the rules for what the agent says after each turn moved out of the WebSocket handler into `chooseReply` (`src/services/reply.ts`), with unit tests for the emergency line in any state, a request for a person, the AI's repeat question, and staying silent after a completed call. No change in behaviour. All 10 audit findings are now fixed.
+
 Also added 2026-12-04: the final confirmation reads back the caller's name and address with their callback or appointment ("Just to confirm, I have Jane Smith at 12 Oak Street, and you'd like a call back this afternoon. Is that right?"). A correction updates the detail and the agent reads it back again; a plain no gets "What should I change?" (prompt voice-turn-v6). In fake calls the macOS voice's "Jane" is often heard as "James", so real callers' names still need checking.
 
 Also fixed 2026-12-04: a caller's sentence split at short pauses ("Yes." / "That's the best number.") became two turns, and the agent talked over the second half. Turns now end on Deepgram's end of speech (500 ms of silence, `endpointing`), with the 1 s utterance end as a backup; a 6-line fake call now gives 6 turns and no interruptions, with replies 1.3-2.0 s. A call back the AI filed as an appointment is moved to the callback field (prompt voice-turn-v5 plus a state machine check).
