@@ -156,6 +156,11 @@ export function applyConversationTurn(
   // A "yes" only counts as confirmation of the next step when the agent is asking for it.
   if (currentState !== 'confirm_action') delete incoming.confirmed;
   const mergedFacts = mergeConversationFacts(facts, incoming);
+  // Unless the caller said yes, a changed detail at the read-back is a correction: read it back again.
+  if (currentState === 'confirm_action' && incoming.confirmed !== true
+    && READ_BACK_FIELDS.some(field => incoming[field] && incoming[field] !== facts[field])) {
+    delete mergedFacts.confirmed;
+  }
 
   if (TERMINAL_STATES.has(currentState)) {
     return { state: currentState, facts: mergedFacts, missingFields: [] };
@@ -185,9 +190,12 @@ const QUESTIONS: Record<string, string> = {
 };
 
 const CLOSING = "Thank you, I've recorded everything. Have a good day.";
+const ASK_CORRECTION = 'Sorry about that. What should I change?';
+// Details the confirmation reads back, so the caller can catch a misheard name or address.
+const READ_BACK_FIELDS = ['callerName', 'address', 'callbackPreference', 'appointmentPreference'] as const;
 const ALL_NOTED = "Thank you, I've noted everything.";
 
-export const FIXED_QUESTIONS = [...Object.values(QUESTIONS), "Can you tell me what's going on?", CLOSING, ALL_NOTED];
+export const FIXED_QUESTIONS = [...Object.values(QUESTIONS), "Can you tell me what's going on?", CLOSING, ALL_NOTED, ASK_CORRECTION];
 
 // shortcut: US numbers only (+1 and 10 digits); others, and blocked caller IDs, get the plain phone question.
 export function isUsNumber(value: string | undefined): value is string {
@@ -219,8 +227,10 @@ export function nextQuestion(state: ConversationState, facts: ConversationFacts)
     return "Can you tell me what's going on?";
   }
   if (missing[0] === 'confirmed') {
+    if (facts.confirmed === false) return ASK_CORRECTION;
     const choice = facts.appointmentPreference ? `an appointment ${facts.appointmentPreference}` : `a call back ${facts.callbackPreference}`;
-    return `Just to confirm, you'd like ${choice}. Is that right?`;
+    const who = [facts.callerName, facts.address && `at ${facts.address}`].filter(Boolean).join(' ');
+    return `Just to confirm, ${who ? `I have ${who}, and ` : ''}you'd like ${choice}. Is that right?`;
   }
   if (missing[0] === 'callerPhone') return phoneQuestion(facts);
   return QUESTIONS[missing[0]] ?? "Is there anything else I can help with?";
