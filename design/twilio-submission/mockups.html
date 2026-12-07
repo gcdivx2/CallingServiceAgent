@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CallingServiceAgent: Twilio integration mock-ups</title>
+<style>
+  :root {
+    --ink: #1d2430; --muted: #5b6575; --line: #d9dee6; --bg: #f4f6f9; --card: #fff;
+    --accent: #1f5fbf; --accent-soft: #e6eefb; --ok: #1e7a4c; --ok-soft: #e3f3ea;
+    --warn: #b3261e; --warn-soft: #fbe7e5; --code: #0f1722;
+    font-family: -apple-system, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
+    color: var(--ink);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #c9cfd8; }
+  .screen { width: 1600px; height: 1000px; background: var(--bg); margin: 0 auto 24px; padding: 48px 56px; position: relative; overflow: hidden; }
+  .eyebrow { font-size: 15px; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); font-weight: 700; }
+  h1 { font-size: 38px; margin: 6px 0 6px; }
+  .lede { font-size: 18px; color: var(--muted); margin: 0 0 30px; max-width: 1250px; line-height: 1.45; }
+  .foot { position: absolute; left: 56px; right: 56px; bottom: 22px; font-size: 13px; color: var(--muted); display: flex; justify-content: space-between; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 22px 24px; }
+  .card h3 { margin: 0 0 10px; font-size: 18px; }
+  .card p, .card li { font-size: 15px; line-height: 1.5; color: #333c4a; }
+  .tag { display: inline-block; font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); }
+  .tag.red { background: var(--warn-soft); color: var(--warn); }
+  .tag.green { background: var(--ok-soft); color: var(--ok); }
+  pre { margin: 0; background: var(--code); color: #d8e2f0; border-radius: 10px; padding: 16px 18px; font: 13.5px/1.55 "SF Mono", Menlo, Consolas, monospace; white-space: pre-wrap; }
+  pre .k { color: #7fb4ff; } pre .s { color: #9fe0b0; } pre .c { color: #8a97a8; }
+
+  /* Screen 1: architecture */
+  .arch { display: grid; grid-template-columns: 210px 60px 300px 60px 400px 60px 300px; align-items: center; margin-top: 10px; }
+  .node { background: var(--card); border: 2px solid var(--line); border-radius: 14px; padding: 18px; text-align: center; }
+  .node b { display: block; font-size: 18px; margin-bottom: 6px; }
+  .node span { font-size: 14px; color: var(--muted); line-height: 1.4; display: block; }
+  .node.twilio { border-color: var(--accent); background: var(--accent-soft); }
+  .node.ours { border-color: #6b7a90; }
+  .arrow { text-align: center; font-size: 30px; color: var(--muted); }
+  .arrow small { display: block; font-size: 11px; line-height: 1.2; }
+  .stack { display: flex; flex-direction: column; gap: 10px; }
+  .stack .node { text-align: left; padding: 12px 16px; }
+  .stack .node b { font-size: 16px; margin: 0 0 2px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin-top: 34px; }
+  ul.tight { margin: 0; padding-left: 18px; } ul.tight li { margin: 3px 0; }
+
+  /* Screen 2: phone */
+  .two { display: grid; grid-template-columns: 490px 1fr; gap: 48px; }
+  .phone { width: 480px; height: 720px; border-radius: 52px; background: #111; padding: 14px; box-shadow: 0 20px 50px rgba(0,0,0,.25); }
+  .phone-inner { background: #fdfdfd; border-radius: 40px; height: 100%; overflow: hidden; display: flex; flex-direction: column; }
+  .callbar { background: linear-gradient(#26344a, #1b2535); color: #fff; padding: 26px 22px 14px; text-align: center; }
+  .callbar .who { font-size: 22px; font-weight: 600; } .callbar .pnum { opacity: .75; font-size: 14px; margin-top: 3px; }
+  .callbar .tm { color: #7fe3a6; font-size: 13px; margin-top: 6px; }
+  .bubbles { flex: 1; padding: 14px; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; line-height: 1.32; }
+  .b { max-width: 88%; padding: 6px 11px; border-radius: 16px; }
+  .b.agent { background: #eef1f6; align-self: flex-start; border-bottom-left-radius: 4px; }
+  .b.caller { background: var(--accent); color: #fff; align-self: flex-end; border-bottom-right-radius: 4px; }
+  .b .who { display: block; font-size: 9.5px; font-weight: 700; opacity: .65; margin-bottom: 2px; text-transform: uppercase; letter-spacing: .04em; }
+  .steps { display: flex; flex-direction: column; gap: 12px; }
+  .step { display: grid; grid-template-columns: 44px 1fr; gap: 14px; align-items: start; }
+  .num { width: 44px; height: 44px; border-radius: 50%; background: var(--accent); color: #fff; font-weight: 700; display: grid; place-items: center; font-size: 18px; }
+  .step h4 { margin: 2px 0 3px; font-size: 17px; } .step p { margin: 0; font-size: 14.5px; color: #3a4352; line-height: 1.45; }
+  .step code { background: #e8ecf2; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+
+  /* Screen 3: sequence */
+  .seq { position: relative; height: 640px; }
+  .lane { position: absolute; top: 0; bottom: 0; width: 2px; background: repeating-linear-gradient(#9aa5b5 0 6px, transparent 6px 12px); }
+  .lanehead { position: absolute; top: -6px; transform: translateX(-50%); background: var(--card); border: 2px solid var(--line); border-radius: 10px; padding: 8px 14px; font-weight: 700; font-size: 15px; white-space: nowrap; }
+  .lanehead.tw { border-color: var(--accent); background: var(--accent-soft); }
+  .msg { position: absolute; height: 2px; background: var(--ink); }
+  .msg::after { content: ""; position: absolute; top: -5px; border: 6px solid transparent; }
+  .msg.r::after { right: -2px; border-left-color: var(--ink); } .msg.l::after { left: -2px; border-right-color: var(--ink); }
+  .msg.tw { background: var(--accent); } .msg.tw.r::after { border-left-color: var(--accent); } .msg.tw.l::after { border-right-color: var(--accent); }
+  .msg.red { background: var(--warn); } .msg.red.r::after { border-left-color: var(--warn); } .msg.red.l::after { border-right-color: var(--warn); }
+  .lbl { position: absolute; font-size: 13px; transform: translateY(-22px); white-space: nowrap; }
+  .lbl code { font-size: 12.5px; background: #e8ecf2; padding: 1px 4px; border-radius: 4px; }
+
+  /* Screen 5: email + dashboard-ish */
+  .mail { background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+  .mail .hdr { padding: 16px 22px; border-bottom: 1px solid var(--line); font-size: 14px; color: var(--muted); line-height: 1.7; }
+  .mail .hdr b { color: var(--ink); }
+  .mail .subj { font-size: 20px; font-weight: 700; color: var(--ink); margin-bottom: 4px; }
+  .mail .body { padding: 18px 22px; font: 15px/1.7 "SF Mono", Menlo, Consolas, monospace; white-space: pre-wrap; }
+  .mail.emerg .subj { color: var(--warn); }
+  table.calls { width: 100%; border-collapse: collapse; font-size: 14px; }
+  table.calls th { text-align: left; color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  table.calls td { padding: 10px; border-bottom: 1px solid #eef1f5; }
+  @media print { body { background: none; } .screen { margin: 0; page-break-after: always; } @page { size: 1600px 1000px; margin: 0; } }
+</style>
+</head>
+<body>
+
+<!-- ============ 1. OVERVIEW / ARCHITECTURE ============ -->
+<section class="screen" id="s1">
+  <div class="eyebrow">CallingServiceAgent · 1 of 5 · How Twilio fits in</div>
+  <h1>An AI phone receptionist for small home-service businesses</h1>
+  <p class="lede">Plumbers, HVAC, and electrical shops miss calls when they are on a job or after hours. We give each business a Twilio phone number. When a customer calls it, our agent answers, collects the job details, sends urgent calls to a real person, and emails the owner a summary. <b>Inbound voice only: we do not place marketing calls or send SMS.</b></p>
+
+  <div class="arch">
+    <div class="node"><b>📞 Customer</b><span>Calls the business's local number from any phone</span></div>
+    <div class="arrow">→<small>PSTN</small></div>
+    <div class="node twilio"><b>Twilio Programmable Voice</b><span>Local phone number<br>Inbound webhook (HTTPS POST)<br>Media Streams (bidirectional WebSocket)<br>Calls API: transfer with &lt;Dial&gt;</span></div>
+    <div class="arrow">⇄<small>TwiML +<br>μ-law audio</small></div>
+    <div class="node ours"><b>CallingServiceAgent server</b><span>Node.js / TypeScript<br>Checks the Twilio signature on every request<br>A fixed conversation flow decides what the agent says next<br>Emergency keyword check runs on every turn</span></div>
+    <div class="arrow">→</div>
+    <div class="stack">
+      <div class="node"><b>Deepgram</b><span>Speech-to-text and text-to-speech</span></div>
+      <div class="node"><b>OpenAI</b><span>Pulls the details out of what the caller said (advisory only)</span></div>
+      <div class="node"><b>PostgreSQL</b><span>Call record, transcript, summary</span></div>
+      <div class="node"><b>Email to the owner</b><span>Call summary after every call</span></div>
+    </div>
+  </div>
+
+  <div class="grid3">
+    <div class="card">
+      <h3>Twilio products we use</h3>
+      <ul class="tight">
+        <li><b>Phone numbers:</b> one local US number per business</li>
+        <li><b>Programmable Voice webhooks:</b> <code>POST /voice/inbound</code> returns TwiML</li>
+        <li><b>Media Streams:</b> <code>&lt;Connect&gt;&lt;Stream&gt;</code>, two-way audio</li>
+        <li><b>Calls API:</b> updates the live call with <code>&lt;Dial&gt;</code> to transfer it to a person</li>
+        <li><b>Fallback URL:</b> if our server is down, the call goes straight to the business</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Who calls, and why</h3>
+      <ul class="tight">
+        <li>Existing and new customers of the business</li>
+        <li>They call the business's published number</li>
+        <li>Typical reasons: a leak, no heat, a breaker trip, booking a visit</li>
+        <li>Every call opens with: <i>"I'm an automated assistant"</i></li>
+        <li>No outbound calling, robocalls, or SMS campaigns</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Safety and trust</h3>
+      <ul class="tight">
+        <li>Every webhook and stream is checked against the Twilio signature</li>
+        <li>Phrases like a gas smell, smoke, sparks, or a burst pipe trigger the emergency message and a transfer to a person, at any point in the call</li>
+        <li>The caller can ask for a person at any time</li>
+        <li>Every call record is stored under the business it belongs to</li>
+      </ul>
+    </div>
+  </div>
+  <div class="foot"><span>Mock-up for Twilio account review · December 2026</span><span>Inbound voice only · no messaging</span></div>
+</section>
+
+<!-- ============ 2. CALLER EXPERIENCE ============ -->
+<section class="screen" id="s2">
+  <div class="eyebrow">CallingServiceAgent · 2 of 5 · What the caller hears</div>
+  <h1>A typical call, start to finish</h1>
+  <p class="lede">A sample call to a sample business. The agent's lines are the exact wording in our code. The caller's words are illustrative. Grey bubbles are the agent, blue bubbles are the caller.</p>
+  <div class="two">
+    <div class="phone"><div class="phone-inner">
+      <div class="callbar"><div class="who">Oakline Plumbing &amp; Heating</div><div class="pnum">(555) 555-0100 · sample number</div><div class="tm">● 01:42 · connected</div></div>
+      <div class="bubbles">
+        <div class="b agent">Hi, thanks for calling. I'm an automated assistant. How can I help you today?</div>
+        <div class="b caller">My water heater is leaking in the garage.</div>
+        <div class="b agent">What's the address where you need the service?</div>
+        <div class="b caller">14 Oak Street, Springfield.</div>
+        <div class="b agent">Can I get your name, please?</div>
+        <div class="b caller">Jane Smith.</div>
+        <div class="b agent">Is the number you're calling from, 5 5 5, 5 5 5, 0 1 4 2, the best one to reach you?</div>
+        <div class="b caller">Yes, that's fine.</div>
+        <div class="b agent">Would you like someone to call you back, or would you prefer to schedule an appointment?</div>
+        <div class="b caller">A call back this afternoon.</div>
+        <div class="b agent">Just to confirm, I have Jane Smith at 14 Oak Street, and you'd like a call back this afternoon. Is that right?</div>
+        <div class="b caller">Yes.</div>
+        <div class="b agent">Thank you, I've recorded everything. Have a good day.</div>
+      </div>
+    </div></div>
+
+    <div class="steps">
+      <div class="step"><div class="num">1</div><div><h4>The customer dials the business's Twilio number</h4><p>Twilio sends a signed <code>POST /voice/inbound</code> to our server. We check the <code>X-Twilio-Signature</code>, save the call, and reply with TwiML that opens a Media Stream.</p></div></div>
+      <div class="step"><div class="num">2</div><div><h4>The agent greets the caller and says it is automated</h4><p>The greeting is generated in advance and sent as μ-law audio over the stream, so it plays right away.</p></div></div>
+      <div class="step"><div class="num">3</div><div><h4>It listens and asks one question at a time</h4><p>The caller's audio goes to Deepgram for speech-to-text. OpenAI pulls out the details (the service, the address, the name). A fixed conversation flow, not the AI, picks the next question. Replies go out about 1 to 2 seconds after the caller stops talking.</p></div></div>
+      <div class="step"><div class="num">4</div><div><h4>The caller can interrupt</h4><p>If the caller talks over the agent, we send Twilio a <code>clear</code> message to stop the audio that is playing, and the agent answers what they said.</p></div></div>
+      <div class="step"><div class="num">5</div><div><h4>It reads the details back</h4><p>The name, address, and next step are read back so the caller can correct anything the agent misheard.</p></div></div>
+      <div class="step"><div class="num">6</div><div><h4>The owner gets a summary</h4><p>When the call ends, the summary is saved and emailed to the business owner (screen 5).</p></div></div>
+      <div class="card" style="margin-top:6px"><span class="tag green">Asking for a person</span>&nbsp; At any point, "Can I talk to a real person?" gets <i>"Of course. I'm connecting you to someone now."</i> and the call is transferred with <code>&lt;Dial&gt;</code> (screen 4).</div>
+    </div>
+  </div>
+  <div class="foot"><span>Sample business and numbers are fictional (555-01xx).</span><span>Agent lines taken from src/index.ts and src/services/conversation-state-machine.ts</span></div>
+</section>
+
+<!-- ============ 3. TWILIO MESSAGE SEQUENCE ============ -->
+<section class="screen" id="s3">
+  <div class="eyebrow">CallingServiceAgent · 3 of 5 · Twilio integration in detail</div>
+  <h1>Webhooks, TwiML, and Media Streams messages</h1>
+  <p class="lede">What passes between Twilio and our server during one call. The TwiML on the right is the real output of our code, with sample values filled in.</p>
+  <div style="display:grid;grid-template-columns:900px 1fr;gap:40px">
+    <div class="seq">
+      <div class="lane" style="left:90px"></div><div class="lanehead" style="left:90px">Caller</div>
+      <div class="lane" style="left:380px"></div><div class="lanehead tw" style="left:380px">Twilio</div>
+      <div class="lane" style="left:700px"></div><div class="lanehead" style="left:700px">Our server</div>
+      <div class="lane" style="left:880px"></div><div class="lanehead" style="left:870px">AI / DB</div>
+
+      <div class="msg r" style="top:80px;left:92px;width:286px"></div><div class="lbl" style="top:80px;left:120px">Dials the business number</div>
+      <div class="msg tw r" style="top:130px;left:382px;width:316px"></div><div class="lbl" style="top:130px;left:400px">POST <code>/voice/inbound</code> (signed)</div>
+      <div class="msg r" style="top:170px;left:702px;width:176px"></div><div class="lbl" style="top:170px;left:712px">save call</div>
+      <div class="msg l" style="top:215px;left:382px;width:316px"></div><div class="lbl" style="top:215px;left:400px">TwiML <code>&lt;Connect&gt;&lt;Stream&gt;</code></div>
+      <div class="msg tw r" style="top:265px;left:382px;width:316px"></div><div class="lbl" style="top:265px;left:400px">WebSocket <code>connected</code>, <code>start</code></div>
+      <div class="msg l" style="top:310px;left:382px;width:316px"></div><div class="lbl" style="top:310px;left:400px"><code>media</code> (greeting audio) + <code>mark</code></div>
+      <div class="msg l" style="top:310px;left:92px;width:286px"></div><div class="lbl" style="top:310px;left:120px">Hears the greeting</div>
+      <div class="msg r" style="top:360px;left:92px;width:286px"></div><div class="lbl" style="top:360px;left:120px">Speaks</div>
+      <div class="msg tw r" style="top:360px;left:382px;width:316px"></div><div class="lbl" style="top:360px;left:400px"><code>media</code> (caller audio, 8 kHz μ-law)</div>
+      <div class="msg r" style="top:405px;left:702px;width:176px"></div><div class="lbl" style="top:405px;left:712px">STT → AI → TTS</div>
+      <div class="msg l" style="top:450px;left:382px;width:316px"></div><div class="lbl" style="top:450px;left:400px"><code>media</code> (reply) · <code>clear</code> on interruption</div>
+      <div class="msg red l" style="top:505px;left:382px;width:316px"></div><div class="lbl" style="top:505px;left:400px;color:var(--warn)">Calls API: update with <code>&lt;Dial&gt;</code> (transfer only)</div>
+      <div class="msg tw r" style="top:555px;left:382px;width:316px"></div><div class="lbl" style="top:555px;left:400px"><code>stop</code> when the call ends</div>
+      <div class="msg r" style="top:600px;left:702px;width:176px"></div><div class="lbl" style="top:600px;left:712px">summary + email</div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:18px">
+      <div><span class="tag">Inbound webhook response</span>
+<pre><span class="c">&lt;?xml version="1.0" encoding="UTF-8"?&gt;</span>
+<span class="k">&lt;Response&gt;</span>
+  <span class="k">&lt;Connect&gt;</span>
+    <span class="k">&lt;Stream</span> url=<span class="s">"wss://agent.example.com/media-stream"</span><span class="k">&gt;</span>
+      <span class="k">&lt;Parameter</span> name=<span class="s">"callSid"</span> value=<span class="s">"CA0123…cdef"</span><span class="k">/&gt;</span>
+      <span class="k">&lt;Parameter</span> name=<span class="s">"from"</span>  value=<span class="s">"+15555550142"</span><span class="k">/&gt;</span>
+      <span class="k">&lt;Parameter</span> name=<span class="s">"to"</span>    value=<span class="s">"+15555550100"</span><span class="k">/&gt;</span>
+      <span class="k">&lt;Parameter</span> name=<span class="s">"token"</span> value=<span class="s">"…"</span><span class="k">/&gt;</span> <span class="c">&lt;!-- HMAC --&gt;</span>
+    <span class="k">&lt;/Stream&gt;</span>
+  <span class="k">&lt;/Connect&gt;</span>
+<span class="k">&lt;/Response&gt;</span></pre></div>
+      <div><span class="tag red">Transfer to a person (Calls API update)</span>
+<pre><span class="k">&lt;Response&gt;</span>
+  <span class="k">&lt;Dial</span> timeout=<span class="s">"20"</span><span class="k">&gt;</span>+15555550199<span class="k">&lt;/Dial&gt;</span>
+  <span class="k">&lt;Say&gt;</span>If you still need help, we have your details and
+       someone will call you back. Goodbye.<span class="k">&lt;/Say&gt;</span>
+<span class="k">&lt;/Response&gt;</span></pre></div>
+      <div class="card" style="padding:16px 18px"><h3 style="font-size:16px">Number setup on Twilio</h3>
+        <p style="margin:0;font-size:14px">A call comes in → Webhook, HTTP POST → <code>https://&lt;our-domain&gt;/voice/inbound</code><br>Primary handler fails → TwiML that dials the business directly, so callers still reach a person if we are down.</p></div>
+    </div>
+  </div>
+  <div class="foot"><span>TwiML generated by src/routes/twilio.ts and src/services/transfer.ts</span><span>Signature checks: src/services/twilio-auth.ts</span></div>
+</section>
+
+<!-- ============ 4. EMERGENCY ============ -->
+<section class="screen" id="s4">
+  <div class="eyebrow">CallingServiceAgent · 4 of 5 · Emergencies and asking for a person</div>
+  <h1>Urgent calls go to a person right away</h1>
+  <p class="lede">A keyword check runs on every caller turn, in any state, before the AI is consulted. If it hears a hazard, the agent gives safety advice and transfers the call with Twilio's Calls API. If nobody answers, the agent says so and the owner still gets the details.</p>
+  <div class="two">
+    <div class="phone"><div class="phone-inner">
+      <div class="callbar" style="background:linear-gradient(#5a1f1b,#3b1512)"><div class="who">Oakline Plumbing &amp; Heating</div><div class="pnum">(555) 555-0100 · sample number</div><div class="tm" style="color:#ffb4ab">● 00:14 · transferring…</div></div>
+      <div class="bubbles">
+        <div class="b agent"><span class="who">Agent</span>Hi, thanks for calling. I'm an automated assistant. How can I help you today?</div>
+        <div class="b caller"><span class="who">Caller</span>I smell gas near the furnace in the basement.</div>
+        <div class="b agent" style="background:var(--warn-soft)"><span class="who" style="color:var(--warn);opacity:1">Agent · emergency</span>This sounds like it could be an emergency. If anyone is in danger, or you smell gas, please leave the building now and call 911. I'm connecting you to someone now.</div>
+        <div style="text-align:center;font-size:12px;color:var(--muted);margin:8px 0">— Twilio &lt;Dial&gt; to the on-call phone, rings for 20 s —</div>
+        <div class="b agent" style="background:#fff7e0"><span class="who">On-call technician</span>Hi, this is Mike from Oakline. Are you out of the house?</div>
+      </div>
+    </div></div>
+    <div class="steps">
+      <div class="step"><div class="num" style="background:var(--warn)">1</div><div><h4>A hazard is spotted in what the caller says</h4><p>Phrases such as a gas smell, carbon monoxide, smoke or fire, sparks or live wires, and burst pipes or flooding are matched by fixed rules, not by the AI, so the check can't be skipped.</p></div></div>
+      <div class="step"><div class="num" style="background:var(--warn)">2</div><div><h4>The safety message plays first</h4><p>The agent waits for a Twilio <code>mark</code> event, which confirms the caller heard the whole message, before it does anything else.</p></div></div>
+      <div class="step"><div class="num" style="background:var(--warn)">3</div><div><h4>The live call is transferred</h4><p><code>client.calls(callSid).update({ twiml })</code> replaces the call's TwiML with <code>&lt;Dial timeout="20"&gt;</code> to the business's on-call phone.</p></div></div>
+      <div class="step"><div class="num" style="background:var(--warn)">4</div><div><h4>If the transfer fails, the agent doesn't leave the caller hanging</h4><p>If nobody answers, the caller hears <i>"…we have your details and someone will call you back."</i> If Twilio refuses the update, the agent goes back to taking a name and number. Either way, the owner's email is marked <b>EMERGENCY</b>.</p></div></div>
+      <div class="card" style="margin-top:6px"><span class="tag">Same path, no emergency</span>&nbsp; "Can I talk to a real person?" gets <i>"Of course. I'm connecting you to someone now."</i> and the same <code>&lt;Dial&gt;</code> transfer.</div>
+      <div class="card"><span class="tag red">If our server is down</span>&nbsp; The number's <b>fallback</b> TwiML dials the business directly, so a caller always reaches someone.</div>
+    </div>
+  </div>
+  <div class="foot"><span>Emergency wording taken from src/services/reply.ts · hazard rules in src/services/hazard-check.ts</span><span>Sample names and numbers are fictional</span></div>
+</section>
+
+<!-- ============ 5. OWNER VIEW ============ -->
+<section class="screen" id="s5">
+  <div class="eyebrow">CallingServiceAgent · 5 of 5 · What the business owner sees</div>
+  <h1>A summary email after every call</h1>
+  <p class="lede">The summary is built only from the details the caller actually gave, not written by the AI. Both emails below are the real output of our summary code for the two sample calls. A web call log for owners is planned (shown as a mock-up on the right).</p>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:28px">
+    <div style="display:flex;flex-direction:column;gap:20px">
+      <div class="mail">
+        <div class="hdr"><div class="subj">New plumbing call from Jane Smith</div><b>From:</b> CallingServiceAgent &lt;calls@agent.example.com&gt; &nbsp; <b>To:</b> owner@oakline.example</div>
+        <div class="body">Caller: Jane Smith
+Phone they gave: +15555550142
+Caller ID: +15555550142
+Address: 14 Oak Street, Springfield
+Service: plumbing
+Problem: Water heater leaking in the garage
+Urgency: high
+Wants a call back: this afternoon
+The caller confirmed the next step.</div>
+      </div>
+      <div class="mail emerg">
+        <div class="hdr"><div class="subj">EMERGENCY: New heating call from +15555550177</div><b>From:</b> CallingServiceAgent &lt;calls@agent.example.com&gt; &nbsp; <b>To:</b> owner@oakline.example</div>
+        <div class="body" style="font-size:13.5px;line-height:1.6">EMERGENCY: the caller described a possible hazard and was told to leave and call 911 if anyone is in danger.
+Caller ID: +15555550177 · Service: heating · Urgency: critical
+Problem: Smells gas near the furnace in the basement
+Hazard: gas or carbon monoxide
+The call was transferred to +15555550199.
+Still needed: address, name</div>
+      </div>
+    </div>
+    <div class="card" style="padding:0;overflow:hidden">
+      <div style="padding:18px 22px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center">
+        <div><b style="font-size:18px">Oakline Plumbing &amp; Heating</b><div style="font-size:13px;color:var(--muted)">Calls to (555) 555-0100 · planned owner view (mock-up)</div></div>
+        <span class="tag">Today · 6 calls</span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:0;border-bottom:1px solid var(--line)">
+        <div style="padding:16px 22px"><div style="font-size:12px;color:var(--muted)">ANSWERED</div><div style="font-size:28px;font-weight:700">6 / 6</div></div>
+        <div style="padding:16px 22px;border-left:1px solid var(--line)"><div style="font-size:12px;color:var(--muted)">TRANSFERRED</div><div style="font-size:28px;font-weight:700">2</div></div>
+        <div style="padding:16px 22px;border-left:1px solid var(--line)"><div style="font-size:12px;color:var(--muted)">AVG. REPLY TIME</div><div style="font-size:28px;font-weight:700">1.4 s</div></div>
+      </div>
+      <div style="padding:8px 12px">
+      <table class="calls">
+        <tr><th>Time</th><th>Caller</th><th>Need</th><th>Outcome</th></tr>
+        <tr><td>7:52 pm</td><td>(555) 555-0177</td><td>Heating · gas smell</td><td><span class="tag red">Emergency · transferred</span></td></tr>
+        <tr><td>6:10 pm</td><td>Jane Smith</td><td>Plumbing · water heater leak</td><td><span class="tag green">Call back requested</span></td></tr>
+        <tr><td>4:31 pm</td><td>R. Patel</td><td>Electrical · breaker keeps tripping</td><td><span class="tag green">Appointment requested</span></td></tr>
+        <tr><td>2:05 pm</td><td>(555) 555-0163</td><td>Asked for a person</td><td><span class="tag">Transferred</span></td></tr>
+        <tr><td>11:48 am</td><td>L. Gomez</td><td>Plumbing · slow drain</td><td><span class="tag green">Call back requested</span></td></tr>
+        <tr><td>9:15 am</td><td>(555) 555-0121</td><td>Hung up after greeting</td><td><span class="tag" style="background:#eef1f5;color:var(--muted)">Incomplete</span></td></tr>
+      </table>
+      </div>
+      <div style="padding:14px 22px;font-size:13.5px;color:var(--muted);border-top:1px solid var(--line)">Each row opens the transcript, the extracted details, and the timing for that call, all stored in PostgreSQL.</div>
+    </div>
+  </div>
+  <div class="foot"><span>Emails generated by src/services/call-summary.ts (the emergency email is shortened to fit)</span><span>Sample data, fictional names and numbers</span></div>
+</section>
+
+</body>
+</html>
