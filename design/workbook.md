@@ -4,7 +4,7 @@ Tracks progress against the slice plan in `design/project-design.md` section 8.
 
 ## Status
 
-- **Updated:** 2026-12-05
+- **Updated:** 2026-12-07
 - **Current slice:** Slice 1, first call
 - **Repository:** `gcdivx2/CallingServiceAgent` (code moved from `gcdivx2/ai-playground` with history)
 
@@ -22,7 +22,7 @@ Tracks progress against the slice plan in `design/project-design.md` section 8.
 
 ## Go-live checklist
 
-Waiting on Twilio to approve the account (identity check replied to 2026-12-05). Work top to bottom; each step is one action.
+Waiting on Twilio to approve the account (identity check replied to 2026-12-05). On 2026-12-07 Twilio asked for mock-ups showing how Twilio is used; they are in `design/twilio-submission/` (PDF, images, and reply text). Work top to bottom; each step is one action.
 
 ### 1. Twilio console (about 10 minutes)
 
